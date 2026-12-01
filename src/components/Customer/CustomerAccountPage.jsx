@@ -4,9 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
-  Bike,
   Camera,
   CheckCircle2,
+  ChevronRight,
+  Eye,
   Gift,
   Heart,
   Home,
@@ -29,6 +30,13 @@ import {
 } from '@/shared/lib/customerAuthApi';
 import { getPublicFrontendDomainUrl } from '@/shared/lib/catalogApi';
 import { getUserOrderById, getUserOrders } from '@/shared/lib/userOrdersApi';
+import { CUSTOMER_ORDER_UPDATE_EVENT } from '@/shared/lib/customerRealtime';
+import {
+  ensureUnlockListeners,
+  playOrderAlertSound,
+  unlockOrderAlertSound
+} from '@/shared/lib/orderAlertSound';
+import { CustomerOrderTrackView } from '@/components/Customer/CustomerOrderTrackView';
 
 const NAV = [
   { id: "home", label: "Home", icon: Home },
@@ -500,19 +508,48 @@ function ProfilePanel({ onAccountDeleted }) {
   );
 }
 
+function statusBadgeClass(status) {
+  const s = String(status || "").toLowerCase();
+  if (s === "delivered" || s === "completed") return "bg-emerald-50 text-emerald-700 border-emerald-200";
+  if (s === "cancelled" || s === "canceled") return "bg-red-50 text-red-700 border-red-200";
+  if (s === "preparing" || s === "confirmed") return "bg-orange-50 text-orange-700 border-orange-200";
+  if (s === "out_for_delivery" || s === "ready" || s === "on_the_way") {
+    return "bg-sky-50 text-sky-700 border-sky-200";
+  }
+  return "bg-[#FFF5F5] text-[#E51B23] border-[#FFD4D6]";
+}
+
 function OrdersPanel({ onReorder, onExploreMenu }) {
-  const { customerUser, riders, formatPrice, addToast } = useRestaurant();
+  const { customerUser, riders, formatPrice, addToast, config } = useRestaurant();
   const [selectedId, setSelectedId] = useState(null);
+  const [trackingOpen, setTrackingOpen] = useState(false);
   const [userOrders, setUserOrders] = useState([]);
   const [activeOrder, setActiveOrder] = useState(null);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [listError, setListError] = useState("");
+  const statusSeenRef = useRef(new Map());
+  const selectedIdRef = useRef(null);
+  const trackingOpenRef = useRef(false);
+  const addToastRef = useRef(addToast);
+  addToastRef.current = addToast;
+  selectedIdRef.current = selectedId;
+  trackingOpenRef.current = trackingOpen;
 
+  useEffect(() => {
+    ensureUnlockListeners();
+    const unlock = () => void unlockOrderAlertSound();
+    window.addEventListener("pointerdown", unlock, true);
+    return () => window.removeEventListener("pointerdown", unlock, true);
+  }, []);
+
+  const customerId = customerUser?.id || customerUser?._id || customerUser?.email || "";
+
+  // Initial list load only (no refreshKey loop)
   useEffect(() => {
     let cancelled = false;
     async function loadOrders() {
-      if (!customerUser) {
+      if (!customerId) {
         setUserOrders([]);
         setActiveOrder(null);
         return;
@@ -530,53 +567,176 @@ function OrdersPanel({ onReorder, onExploreMenu }) {
       const sorted = [...(result.orders || [])].sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
+      sorted.forEach((order) => {
+        const id = order.orderId || order.id;
+        if (id) statusSeenRef.current.set(id, String(order.status || ""));
+      });
       setUserOrders(sorted);
-      if (sorted[0]) setSelectedId(sorted[0].orderId || sorted[0].id);
     }
     void loadOrders();
     return () => {
       cancelled = true;
     };
-  }, [customerUser]);
+  }, [customerId]);
 
+  // Detail fetch only when opening/changing tracked order (not on every list poll)
   useEffect(() => {
     let cancelled = false;
     async function loadDetail() {
-      if (!selectedId || !customerUser) {
-        setActiveOrder(null);
+      if (!selectedId || !customerId || !trackingOpen) {
+        if (!trackingOpen) setActiveOrder(null);
         return;
       }
-      const fromList = userOrders.find(
-        (o) => (o.orderId || o.id) === selectedId
-      );
-      setActiveOrder(fromList || null);
       setLoadingDetail(true);
       const result = await getUserOrderById(selectedId, getPublicFrontendDomainUrl());
       if (cancelled) return;
       setLoadingDetail(false);
       if (result.ok && result.order) {
         setActiveOrder(result.order);
-      } else if (!fromList && result.message) {
-        addToast?.("Order detail", result.message, "error");
+        const id = result.order.orderId || result.order.id;
+        if (id) statusSeenRef.current.set(id, String(result.order.status || ""));
+      } else if (result.message) {
+        addToastRef.current?.("Order detail", result.message, "error");
       }
     }
     void loadDetail();
     return () => {
       cancelled = true;
     };
-  }, [selectedId, customerUser, userOrders, addToast]);
+  }, [selectedId, customerId, trackingOpen]);
 
-  const active = activeOrder;
-  const rider = active?.assignedRiderId
-    ? riders.find((r) => r.id === active.assignedRiderId)
-    : null;
+  // Soft poll + socket: update local state only; never chain full reloads
+  useEffect(() => {
+    if (!customerId) return undefined;
+
+    const mergeOrders = (sorted) => {
+      let statusChangedForSelected = false;
+      for (const order of sorted) {
+        const id = order.orderId || order.id;
+        if (!id) continue;
+        const nextStatus = String(order.status || "");
+        const prev = statusSeenRef.current.get(id);
+        if (prev !== undefined && prev !== nextStatus) {
+          // Site-wide socket already toasts/sounds; avoid duplicate noise here
+          if (id === selectedIdRef.current) statusChangedForSelected = true;
+        }
+        statusSeenRef.current.set(id, nextStatus);
+      }
+      setUserOrders(sorted);
+      if (statusChangedForSelected && trackingOpenRef.current && selectedIdRef.current) {
+        void getUserOrderById(selectedIdRef.current, getPublicFrontendDomainUrl()).then(
+          (result) => {
+            if (result.ok && result.order) setActiveOrder(result.order);
+          }
+        );
+      }
+    };
+
+    const onExternal = (event) => {
+      const update = event?.detail;
+      if (!update) return;
+      const id = update.orderId || update.orderNumber;
+      if (!id) return;
+      const nextStatus = String(update.status || "");
+      if (nextStatus) statusSeenRef.current.set(id, nextStatus);
+      setUserOrders((prev) =>
+        prev.map((o) =>
+          (o.orderId || o.id) === id || o.orderNumber === id
+            ? { ...o, status: nextStatus || o.status }
+            : o
+        )
+      );
+      if (
+        trackingOpenRef.current &&
+        selectedIdRef.current &&
+        (selectedIdRef.current === id || selectedIdRef.current === update.orderNumber)
+      ) {
+        void getUserOrderById(selectedIdRef.current, getPublicFrontendDomainUrl()).then(
+          (result) => {
+            if (result.ok && result.order) setActiveOrder(result.order);
+          }
+        );
+      }
+    };
+    window.addEventListener(CUSTOMER_ORDER_UPDATE_EVENT, onExternal);
+
+    // Slow fallback only — socket is primary
+    let pollInFlight = false;
+    const pollId = window.setInterval(async () => {
+      if (document.visibilityState === "hidden" || pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const result = await getUserOrders(getPublicFrontendDomainUrl());
+        if (!result.ok) return;
+        const sorted = [...(result.orders || [])].sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        mergeOrders(sorted);
+      } finally {
+        pollInFlight = false;
+      }
+    }, 45000);
+
+    return () => {
+      window.removeEventListener(CUSTOMER_ORDER_UPDATE_EVENT, onExternal);
+      window.clearInterval(pollId);
+    };
+  }, [customerId]);
+
+  const openTrack = (order) => {
+    setSelectedId(order.orderId || order.id);
+    setActiveOrder(order);
+    setTrackingOpen(true);
+  };
+
+  const rider = activeOrder?.assignedRiderId
+    ? riders.find((r) => r.id === activeOrder.assignedRiderId)
+    : riders.find((r) => r.status === "on_the_way" || r.status === "on_delivery") || null;
+
+  if (trackingOpen) {
+    if (!activeOrder) {
+      return (
+        <div className="flex min-h-[240px] items-center justify-center gap-2 text-sm font-semibold text-[#777]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#E51B23]" />
+          Loading order tracking…
+        </div>
+      );
+    }
+    return (
+      <CustomerOrderTrackView
+        order={activeOrder}
+        rider={rider}
+        config={config}
+        formatPrice={formatPrice}
+        loadingDetail={loadingDetail}
+        onBack={() => {
+          setTrackingOpen(false);
+          setSelectedId(null);
+        }}
+        onRefresh={() => {
+          if (!selectedId) return;
+          setLoadingDetail(true);
+          void getUserOrderById(selectedId, getPublicFrontendDomainUrl()).then((result) => {
+            setLoadingDetail(false);
+            if (result.ok && result.order) setActiveOrder(result.order);
+          });
+        }}
+        onReorder={onReorder}
+        onContactSupport={() => {
+          const phone = config?.phone || config?.supportPhone || "";
+          if (phone) window.open(`tel:${String(phone).replace(/\s/g, "")}`, "_self");
+          else addToast?.("Support", "Support contact will be available soon.", "info");
+        }}
+      />
+    );
+  }
 
   return (
     <div>
       <h1 className="font-['Outfit'] text-2xl font-black tracking-tight text-[#191919] sm:text-[28px]">
         My Orders
       </h1>
-      <p className="mt-1 text-sm text-[#777]">Track deliveries and reorder your favourites</p>
+      <p className="mt-1 text-sm text-[#777]">Track deliveries and view complete order details</p>
 
       {loadingList ? (
         <div className="mt-10 flex items-center justify-center gap-2 text-sm font-semibold text-[#777]">
@@ -603,82 +763,71 @@ function OrdersPanel({ onReorder, onExploreMenu }) {
           </button>
         </div>
       ) : (
-        <div className="mt-6 grid gap-4 lg:grid-cols-12">
-          <div className="space-y-3 lg:col-span-5">
-            {userOrders.map((order) => {
-              const selected = (active?.orderId || active?.id) === (order.orderId || order.id);
-              return (
-                <button
-                  key={order.orderId || order.id}
-                  type="button"
-                  onClick={() => setSelectedId(order.orderId || order.id)}
-                  className={`w-full cursor-pointer rounded-2xl border p-4 text-left transition ${
-                    selected
-                      ? "border-[#E51B23]/40 bg-[#FFF5F5]"
-                      : "border-[#EAEAEA] bg-white hover:border-[#E51B23]/25"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-black text-[#191919]">
-                        {order.orderNumber || order.orderId}
-                      </p>
-                      <p className="mt-0.5 text-xs text-[#888]">
-                        {order.createdAt ? new Date(order.createdAt).toLocaleString() : "—"}
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-[#E51B23]/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#E51B23]">
-                      {order.status}
+        <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {userOrders.map((order) => {
+            const itemCount = (order.items || []).reduce(
+              (sum, item) => sum + (Number(item.quantity) || 1),
+              0
+            );
+            return (
+              <article
+                key={order.orderId || order.id}
+                className="flex flex-col rounded-2xl border border-[#ECECEC] bg-white p-4 shadow-sm transition hover:border-[#E51B23]/30 hover:shadow-md"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate font-mono text-sm font-black text-[#191919]">
+                      #{order.orderNumber || order.orderId}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#888]">
+                      {order.createdAt ? new Date(order.createdAt).toLocaleString() : "—"}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${statusBadgeClass(order.status)}`}
+                  >
+                    {String(order.status || "received").replace(/_/g, " ")}
+                  </span>
+                </div>
+
+                <div className="mt-3 space-y-1.5 text-xs text-[#666]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1">
+                      <Package className="h-3.5 w-3.5 text-[#E51B23]" />
+                      {itemCount || order.items?.length || 0} items
+                    </span>
+                    <span className="capitalize">
+                      {(order.orderMode || "delivery").toString()}
                     </span>
                   </div>
-                  <p className="mt-2 text-sm font-bold text-[#191919]">
+                  {order.branchName ? (
+                    <p className="truncate text-[11px] text-[#888]">{order.branchName}</p>
+                  ) : null}
+                  {order.deliveryAddress ? (
+                    <p className="line-clamp-2 text-[11px] text-[#888]">
+                      <MapPin className="mr-1 inline h-3 w-3 text-[#E51B23]" />
+                      {order.deliveryAddress}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="mt-auto flex items-center justify-between gap-2 border-t border-[#F3F3F3] pt-3 mt-4">
+                  <p className="text-sm font-black text-[#191919]">
                     {formatPrice?.(order.total || order.grandTotal || 0)}
                   </p>
-                </button>
-              );
-            })}
-          </div>
-
-          {active ? (
-            <div className="rounded-2xl border border-[#EAEAEA] bg-white p-5 lg:col-span-7">
-              <div className="flex items-center gap-2 text-sm font-bold text-[#191919]">
-                <Bike className="h-4 w-4 text-[#E51B23]" />
-                Live status: <span className="capitalize text-[#E51B23]">{active.status}</span>
-                {loadingDetail ? (
-                  <Loader2 className="ml-1 h-3.5 w-3.5 animate-spin text-[#E51B23]" />
-                ) : null}
-              </div>
-              {rider ? (
-                <p className="mt-2 text-xs text-[#777]">
-                  Rider: {rider.name} {rider.phone ? `· ${rider.phone}` : ""}
-                </p>
-              ) : null}
-              {active.deliveryAddress ? (
-                <p className="mt-2 text-xs text-[#777]">Deliver to: {active.deliveryAddress}</p>
-              ) : null}
-              <div className="mt-4 space-y-2 border-t border-[#F0F0F0] pt-4">
-                {(active.items || []).map((item, idx) => (
-                  <div key={idx} className="flex justify-between text-sm">
-                    <span className="font-medium text-[#333]">
-                      {item.quantity || 1}× {item.name}
-                    </span>
-                    <span className="font-bold text-[#191919]">
-                      {formatPrice?.(
-                        item.lineTotal || item.price * (item.quantity || 1) || 0
-                      )}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => onReorder?.(active.items || [])}
-                className="mt-5 cursor-pointer rounded-xl border border-[#E51B23] px-4 py-2.5 text-xs font-extrabold text-[#E51B23] transition hover:bg-[#E51B23] hover:text-white"
-              >
-                Reorder
-              </button>
-            </div>
-          ) : null}
+                  <button
+                    type="button"
+                    onClick={() => openTrack(order)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-[#E51B23] px-3 py-2 text-[11px] font-extrabold text-white transition hover:bg-[#C4161E]"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Track
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

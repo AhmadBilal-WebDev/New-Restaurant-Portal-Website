@@ -13,12 +13,40 @@ const SOCKET_EVENTS = [
   "new-order",
   "order:new",
   "order.created",
+  "order_updated",
+  "order:updated",
+  "order.status",
+  "order:status",
+  "order_status",
+  "order:confirmed",
+  "order:rejected",
   "restaurant:notification",
   "owner:notification",
   "notifications:new",
   "restaurant:new_order",
-  "owner:new_order"
+  "owner:new_order",
+  "restaurant:order_updated",
+  "kitchen:new_order"
 ];
+
+function resolveSocketUrl(socketUrl) {
+  if (!socketUrl || typeof window === "undefined") return socketUrl;
+  try {
+    const parsed = new URL(socketUrl);
+    if (
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+      window.location.hostname &&
+      window.location.hostname !== "localhost" &&
+      window.location.hostname !== "127.0.0.1"
+    ) {
+      parsed.hostname = window.location.hostname;
+      return parsed.toString().replace(/\/$/, "");
+    }
+  } catch {
+    // keep original
+  }
+  return socketUrl;
+}
 
 async function fetchSocketConfig() {
   try {
@@ -80,7 +108,8 @@ async function connectOwnerRealtime({
   }
 
   const { socketUrl, path } = await fetchSocketConfig();
-  if (!socketUrl) {
+  const resolvedUrl = resolveSocketUrl(socketUrl);
+  if (!resolvedUrl) {
     onConnectionChange?.({ connected: false, reason: "no-socket-url" });
     return () => {};
   }
@@ -88,7 +117,7 @@ async function connectOwnerRealtime({
   const session = getOwnerSession();
   const hints = getMerchantHints(session);
 
-  const socket = io(socketUrl, {
+  const socket = io(resolvedUrl, {
     path,
     transports: ["websocket", "polling"],
     auth: {

@@ -62,15 +62,24 @@ function extractOrdersList(data) {
   return [];
 }
 
-/** Map API status → dashboard status keys. */
+/** Map API status → dashboard status keys (preserve kitchen pipeline). */
 function normalizeStatus(raw) {
-  const status = String(raw || "").trim().toLowerCase();
+  const status = String(raw || "").trim().toLowerCase().replace(/-/g, "_");
   if (!status) return "received";
   if (status === "pending" || status === "new" || status === "placed") return "received";
-  if (status === "out_for_delivery" || status === "out-for-delivery") return "ready";
+  if (status === "kitchen_accepted" || status === "kitchenaccepted") return "kitchen_accepted";
+  if (status === "out_for_delivery" || status === "on_the_way" || status === "on_delivery") {
+    return "out_for_delivery";
+  }
   if (status === "complete" || status === "completed") return "delivered";
   if (status === "canceled") return "cancelled";
+  if (status === "rejected" || status === "kitchen_rejected") return "cancelled";
   return status;
+}
+
+function isPickupOrder(order) {
+  const mode = String(order?.orderMode || order?.channel || "").toLowerCase();
+  return mode.includes("pickup") || mode === "takeaway" || mode === "take_away";
 }
 
 function formatPhone(countryCode, contactNumber) {
@@ -312,6 +321,34 @@ function mapOwnerOrder(row, index = 0) {
       textValue(item, ["assignedRiderPhone", "riderPhone"]) ||
       textValue(asRecord(item.rider), ["phone", "contactNumber"]) ||
       "",
+    assignedChefId:
+      textValue(item, ["assignedChefId", "chefId"]) ||
+      textValue(asRecord(item.assignedChef) || asRecord(item.chef), ["id", "_id"]) ||
+      "",
+    assignedChefName:
+      textValue(item, ["assignedChefName", "chefName"]) ||
+      textValue(asRecord(item.assignedChef) || asRecord(item.chef), ["name"]) ||
+      "",
+    assignedChefEmail:
+      textValue(item, ["assignedChefEmail"]) ||
+      textValue(asRecord(item.assignedChef) || asRecord(item.chef), ["email"]) ||
+      "",
+    isOpenKitchen:
+      item.isOpenKitchen === true ||
+      (!textValue(item, ["assignedChefId", "chefId"]) &&
+        !textValue(asRecord(item.assignedChef) || asRecord(item.chef), ["id", "_id"])),
+    prepareStartsInMinutes: numberValue(item, ["prepareStartsInMinutes"], 0) || null,
+    prepareStartsAt: textValue(item, ["prepareStartsAt"]) || null,
+    confirmedAt: textValue(item, ["confirmedAt"]) || null,
+    kitchenReceivedAt: textValue(item, ["kitchenReceivedAt"]) || null,
+    kitchenAcceptedAt: textValue(item, ["kitchenAcceptedAt"]) || null,
+    preparingAt: textValue(item, ["preparingAt"]) || null,
+    packingAt: textValue(item, ["packingAt"]) || null,
+    readyAt: textValue(item, ["readyAt"]) || null,
+    outForDeliveryAt: textValue(item, ["outForDeliveryAt"]) || null,
+    deliveredAt: textValue(item, ["deliveredAt"]) || null,
+    rejectReason: textValue(item, ["rejectReason"]) || "",
+    nextStep: textValue(item, ["nextStep"]) || "",
     raw: item
   };
 }
@@ -417,9 +454,352 @@ async function getRestaurantOrdersForBranches({
   };
 }
 
+async function putOrderAction(orderId, actionPath, body, frontendDomainUrl) {
+  const id = String(orderId || "").trim();
+  if (!id) {
+    return {
+      ok: false,
+      status: 400,
+      data: null,
+      message: "Order id is required.",
+      order: null,
+      nextStep: "",
+      nextApi: ""
+    };
+  }
+
+  const query = new URLSearchParams();
+  if (frontendDomainUrl) query.set("frontendDomainUrl", frontendDomainUrl);
+  const path = String(actionPath || "").replace(/^\/+/, "");
+
+  try {
+    const response = await fetch(
+      `/api/restaurant/orders/${encodeURIComponent(id)}/${path}${
+        query.toString() ? `?${query}` : ""
+      }`,
+      {
+        method: "PUT",
+        headers: {
+          ...authHeaders(),
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body || {}),
+        cache: "no-store"
+      }
+    );
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (response.status === 401) expireOwnerSession();
+
+    const record = asRecord(data) || {};
+    const ok = response.ok && record.success !== false;
+    const order =
+      mapOwnerOrder(asRecord(record.order) || asRecord(record.data) || record) || null;
+
+    return {
+      ok,
+      status: response.status,
+      data,
+      message: apiMessage(data, response.ok ? "Order updated." : `Failed: ${path}`),
+      order,
+      nextStep: textValue(record, ["nextStep"]) || "",
+      nextApi: textValue(record, ["nextApi"]) || "",
+      prepareStartsInMinutes: numberValue(record, ["prepareStartsInMinutes"], 0) || null,
+      prepareStartsAt: textValue(record, ["prepareStartsAt"]) || null
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 503,
+      data: null,
+      message: error instanceof Error ? error.message : "Network error",
+      order: null,
+      nextStep: "",
+      nextApi: ""
+    };
+  }
+}
+
+async function confirmRestaurantOrder({
+  orderId,
+  note = "Start preparing",
+  assignedChefId = "",
+  openKitchen = false,
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  const chefId = String(assignedChefId || "").trim();
+  const body = chefId && !openKitchen
+    ? {
+        assignedChefId: chefId,
+        note: note || `Assign to chef`
+      }
+    : {
+        note: note || "Open kitchen"
+      };
+  return putOrderAction(orderId, "confirm", body, frontendDomainUrl);
+}
+
+function mapChef(raw, index = 0) {
+  const row = asRecord(raw) || {};
+  const id = textValue(row, ["id", "_id", "staffId"]) || `chef-${index}`;
+  const firstName = textValue(row, ["firstName"]);
+  const lastName = textValue(row, ["lastName"]);
+  const name =
+    textValue(row, ["name"]) ||
+    [firstName, lastName].filter(Boolean).join(" ").trim() ||
+    "Chef";
+  const availability = textValue(row, ["availability"]).toLowerCase() ||
+    (row.isBusy === true || row.canAssign === false ? "busy" : "available");
+  const isBusy =
+    row.isBusy === true ||
+    availability === "busy" ||
+    row.canAssign === false;
+  const canAssign = row.canAssign === true || (!isBusy && availability !== "busy");
+  return {
+    id,
+    name,
+    firstName,
+    lastName,
+    roleName: textValue(row, ["roleName", "role"]) || "Chef",
+    profilePitcher:
+      textValue(row, ["profilePitcher", "profilePicture", "avatar", "image"]) || "",
+    email: textValue(row, ["email"]),
+    countryCode: textValue(row, ["countryCode"]),
+    contactNumber: textValue(row, ["contactNumber", "phone"]),
+    accessAllBranches: row.accessAllBranches === true,
+    branchIds: Array.isArray(row.branchIds)
+      ? row.branchIds.map((v) => String(v || "").trim()).filter(Boolean)
+      : [],
+    branchNames: Array.isArray(row.branchNames)
+      ? row.branchNames.map((v) => String(v || "").trim()).filter(Boolean)
+      : [],
+    isBusy,
+    availability: isBusy ? "busy" : "available",
+    activeOrdersCount: numberValue(row, ["activeOrdersCount"], 0),
+    canAssign
+  };
+}
+
+async function getRestaurantChefs({
+  frontendDomainUrl = getFrontendDomainUrl(),
+  branchName = "",
+  branchId = ""
+} = {}) {
+  const query = new URLSearchParams();
+  if (frontendDomainUrl) query.set("frontendDomainUrl", frontendDomainUrl);
+  if (branchName) query.set("branchName", branchName);
+  if (branchId) query.set("branchId", branchId);
+
+  try {
+    const response = await fetch(
+      `/api/restaurant/orders/chefs${query.toString() ? `?${query}` : ""}`,
+      {
+        method: "GET",
+        headers: authHeaders(),
+        cache: "no-store"
+      }
+    );
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (response.status === 401) expireOwnerSession();
+
+    const record = asRecord(data) || {};
+    const ok = response.ok && record.success !== false;
+    const listRaw = Array.isArray(record.chefs)
+      ? record.chefs
+      : Array.isArray(record.data)
+        ? record.data
+        : Array.isArray(data)
+          ? data
+          : [];
+    const chefs = listRaw.map(mapChef).filter(Boolean);
+
+    return {
+      ok,
+      status: response.status,
+      data,
+      message: apiMessage(
+        data,
+        response.ok ? "Chefs fetched successfully" : "Failed to load chefs."
+      ),
+      chefs,
+      count: numberValue(record, ["count"], chefs.length),
+      availableCount:
+        numberValue(record, ["availableCount"], 0) ||
+        chefs.filter((c) => c.canAssign || !c.isBusy).length,
+      busyCount:
+        numberValue(record, ["busyCount"], 0) ||
+        chefs.filter((c) => c.isBusy || !c.canAssign).length
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 503,
+      data: null,
+      message: error instanceof Error ? error.message : "Network error",
+      chefs: [],
+      count: 0,
+      availableCount: 0,
+      busyCount: 0
+    };
+  }
+}
+
+async function rejectRestaurantOrder({
+  orderId,
+  reason = "Out of stock",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "reject", { reason }, frontendDomainUrl);
+}
+
+async function getKitchenOrders({
+  frontendDomainUrl = getFrontendDomainUrl(),
+  status = ""
+} = {}) {
+  const query = new URLSearchParams();
+  if (frontendDomainUrl) query.set("frontendDomainUrl", frontendDomainUrl);
+  if (status) query.set("status", status);
+
+  try {
+    const response = await fetch(
+      `/api/restaurant/orders/kitchen${query.toString() ? `?${query}` : ""}`,
+      {
+        method: "GET",
+        headers: authHeaders(),
+        cache: "no-store"
+      }
+    );
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (response.status === 401) expireOwnerSession();
+
+    const record = asRecord(data) || {};
+    const ok = response.ok && record.success !== false;
+    const list = extractOrdersList(data).map(mapOwnerOrder).filter(Boolean);
+
+    return {
+      ok,
+      status: response.status,
+      data,
+      message: apiMessage(
+        data,
+        response.ok ? "Kitchen orders loaded." : "Failed to load kitchen orders."
+      ),
+      orders: list,
+      count: numberValue(record, ["count"], list.length)
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 503,
+      data: null,
+      message: error instanceof Error ? error.message : "Network error",
+      orders: [],
+      count: 0
+    };
+  }
+}
+
+async function kitchenAcceptOrder({
+  orderId,
+  prepareStartsInMinutes = 15,
+  note = "Kitchen accepted",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(
+    orderId,
+    "kitchen/accept",
+    {
+      prepareStartsInMinutes: Number(prepareStartsInMinutes) || 15,
+      note
+    },
+    frontendDomainUrl
+  );
+}
+
+async function kitchenStartPreparing({
+  orderId,
+  note = "Started cooking",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "kitchen/preparing", { note }, frontendDomainUrl);
+}
+
+async function kitchenMoveToPacking({
+  orderId,
+  note = "Moved to packing",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "kitchen/packing", { note }, frontendDomainUrl);
+}
+
+async function kitchenMarkReady({
+  orderId,
+  note = "Ready",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "kitchen/ready", { note }, frontendDomainUrl);
+}
+
+async function kitchenRejectOrder({
+  orderId,
+  reason = "Items not available",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "kitchen/reject", { reason }, frontendDomainUrl);
+}
+
+async function markOrderOutForDelivery({
+  orderId,
+  note = "Rider left",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "delivery", { note }, frontendDomainUrl);
+}
+
+async function markOrderDelivered({
+  orderId,
+  note = "Handed to customer",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "delivered", { note }, frontendDomainUrl);
+}
+
 export {
+  confirmRestaurantOrder,
+  getKitchenOrders,
+  getRestaurantChefs,
   getRestaurantOrders,
   getRestaurantOrdersForBranches,
+  isPickupOrder,
+  kitchenAcceptOrder,
+  kitchenMarkReady,
+  kitchenMoveToPacking,
+  kitchenRejectOrder,
+  kitchenStartPreparing,
+  mapChef,
   mapOwnerOrder,
-  normalizeStatus
+  markOrderDelivered,
+  markOrderOutForDelivery,
+  normalizeStatus,
+  rejectRestaurantOrder
 };

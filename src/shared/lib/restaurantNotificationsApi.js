@@ -180,11 +180,22 @@ function emitOwnerNotification(payload) {
   window.dispatchEvent(new CustomEvent(OWNER_NOTIFICATION_EVENT, { detail: payload }));
 }
 
+let ordersRefreshTimer = null;
+let lastOrdersRefreshReason = "notification";
+
 function emitOrdersRefresh(reason = "notification") {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent(OWNER_ORDERS_REFRESH_EVENT, { detail: { reason, at: Date.now() } })
-  );
+  lastOrdersRefreshReason = reason || lastOrdersRefreshReason;
+  // Debounce: socket may emit several events for one order — collapse into one refresh
+  if (ordersRefreshTimer) window.clearTimeout(ordersRefreshTimer);
+  ordersRefreshTimer = window.setTimeout(() => {
+    ordersRefreshTimer = null;
+    window.dispatchEvent(
+      new CustomEvent(OWNER_ORDERS_REFRESH_EVENT, {
+        detail: { reason: lastOrdersRefreshReason, at: Date.now() }
+      })
+    );
+  }, 900);
 }
 
 function emitNotificationsUpdated(payload) {

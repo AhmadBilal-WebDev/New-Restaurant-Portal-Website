@@ -33,6 +33,12 @@ import {
   userCatalogApiMessage
 } from '@/shared/lib/userCatalogApi';
 import { getPublicFrontendDomainUrl } from '@/shared/lib/catalogApi';
+import { connectCustomerRealtime } from '@/shared/lib/customerRealtime';
+import {
+  ensureUnlockListeners,
+  playOrderAlertSound,
+  unlockOrderAlertSound
+} from '@/shared/lib/orderAlertSound';
 import {
   clearGuestCart,
   clearPendingCheckout,
@@ -154,6 +160,7 @@ const CustomerSite = ({ onOpenAdmin }) => {
       return next;
     });
   }, [customerUser]);
+
   const storefrontProducts = useMemo(
     () =>
       storefrontProductsRaw.filter((product) => {
@@ -188,6 +195,48 @@ const CustomerSite = ({ onOpenAdmin }) => {
   const [showScrollTop, setShowScrollTop] = useState(false);
   const addToastRef = useRef(addToast);
   addToastRef.current = addToast;
+
+  const customerSocketKey =
+    customerUser?.id || customerUser?._id || customerUser?.email || "";
+
+  // Site-wide customer order realtime (toast + sound) — desktop & mobile.
+  useEffect(() => {
+    if (!customerSocketKey) return undefined;
+    ensureUnlockListeners();
+    const unlock = () => void unlockOrderAlertSound();
+    window.addEventListener("pointerdown", unlock, true);
+
+    let cancelled = false;
+    let disconnect = null;
+    const lastKeyRef = { current: "" };
+
+    void connectCustomerRealtime({
+      onOrderUpdate: (update) => {
+        if (cancelled || !update) return;
+        const key = `${update.orderId}:${update.status}`;
+        if (key === lastKeyRef.current) return;
+        lastKeyRef.current = key;
+        void playOrderAlertSound();
+        addToastRef.current?.(
+          update.title || "Order update",
+          update.message || "Your order status changed.",
+          "success"
+        );
+      }
+    }).then((fn) => {
+      if (cancelled) {
+        fn?.();
+        return;
+      }
+      disconnect = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      disconnect?.();
+      window.removeEventListener("pointerdown", unlock, true);
+    };
+  }, [customerSocketKey]);
   const catalogRequestKeyRef = useRef("");
 
   const locationConfirmed = Boolean(

@@ -25,7 +25,11 @@ function extractStaffAccess(data) {
   const branchNames = stringList(source.branchNames || source.branchName);
   const accessAllBranches = source.accessAllBranches === true || source.access_all_branches === true || branchIds.length === 0 && branchNames.length === 0;
   const sidebarRaw = Array.isArray(root.sidebar) && root.sidebar.length > 0 && root.sidebar || Array.isArray(source.sidebar) && source.sidebar.length > 0 && source.sidebar || Array.isArray(source.allowedSidebar) && source.allowedSidebar || null;
+  const id =
+    text(source.id || source._id || source.staffId || source.userId) ||
+    text(root.id || root._id || root.staffId);
   return {
+    id,
     accessAllBranches,
     branchIds,
     branchNames,
@@ -43,6 +47,49 @@ function getStaffAccess() {
 }
 function isStaffSession() {
   return readAccountKind() === "staff" || Boolean(getStaffAccess());
+}
+function isChefStaff(access = getStaffAccess()) {
+  if (!access) return false;
+  const role = text(access.roleName).toLowerCase();
+  return role === "chef" || role.includes("chef") || role.includes("kitchen");
+}
+function getCurrentStaffId() {
+  const access = getStaffAccess();
+  if (access?.id) return access.id;
+  const session = getOwnerSession();
+  const owner = session?.owner;
+  const fromOwner =
+    text(owner?.id || owner?._id || owner?.staffId || owner?.userId);
+  if (fromOwner) return fromOwner;
+  try {
+    const token = session?.token;
+    if (!token) return "";
+    const part = token.split(".")[1];
+    if (!part) return "";
+    let padded = part.replace(/-/g, "+").replace(/_/g, "/");
+    padded += "=".repeat((4 - padded.length % 4) % 4);
+    const json = JSON.parse(
+      decodeURIComponent(
+        atob(padded)
+          .split("")
+          .map((char) => `%${char.charCodeAt(0).toString(16).padStart(2, "0")}`)
+          .join("")
+      )
+    );
+    const row = asRecord(json) || {};
+    const nested = asRecord(row.user) || asRecord(row.staff) || asRecord(row.data) || {};
+    return text(
+      row.staffId ||
+        row.userId ||
+        row.id ||
+        row._id ||
+        nested.id ||
+        nested._id ||
+        nested.staffId
+    );
+  } catch {
+    return "";
+  }
 }
 function filterBranchesForStaff(branches, access) {
   if (!access) return branches;
@@ -64,7 +111,9 @@ function staffLiveBranches(branches, access) {
 export {
   extractStaffAccess,
   filterBranchesForStaff,
+  getCurrentStaffId,
   getStaffAccess,
+  isChefStaff,
   isStaffSession,
   staffLiveBranches
 };

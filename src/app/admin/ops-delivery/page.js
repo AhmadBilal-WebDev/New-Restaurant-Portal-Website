@@ -1,7 +1,7 @@
 'use client';
 
-import { NotConnectedPage } from '@/dashboard_components/Shared/NotConnectedPage';
+import { DeliveryOpsPage } from '@/dashboard_components/Delivery/DeliveryOpsPage';
 
 export default function Page() {
-  return <NotConnectedPage title="ops delivery" />;
+  return <DeliveryOpsPage />;
 }

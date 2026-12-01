@@ -134,19 +134,38 @@ function mapOrder(row) {
 
   const items = (Array.isArray(item.items) ? item.items : []).map((raw, index) => {
     const line = asRecord(raw) || {};
-    const name = textValue(line, ["name", "productName"]) || `Item ${index + 1}`;
+    const product = asRecord(line.product) || {};
+    const name =
+      textValue(line, ["name", "productName"]) ||
+      textValue(product, ["name"]) ||
+      `Item ${index + 1}`;
     const quantity = Math.max(1, numberValue(line, ["quantity"], 1));
     const price = numberValue(line, ["unitPrice", "price", "lineTotal"], 0);
     return {
       name,
       quantity,
       price,
-      productId: textValue(line, ["productId", "id"]),
+      productId: textValue(line, ["productId", "id"]) || textValue(product, ["id", "_id"]),
+      image:
+        textValue(line, ["image", "imageUrl", "photo"]) ||
+        textValue(product, ["image", "imageUrl", "photo"]),
       variant: asRecord(line.variant),
       addons: Array.isArray(line.addons) ? line.addons : [],
       lineTotal: numberValue(line, ["lineTotal", "totalPrice"], price * quantity)
     };
   });
+
+  const statusHistory = Array.isArray(item.statusHistory)
+    ? item.statusHistory.map((entry, index) => {
+        const row = asRecord(entry) || {};
+        return {
+          id: textValue(row, ["id", "_id"]) || `hist-${index}`,
+          status: textValue(row, ["status", "orderStatus"]) || "",
+          note: textValue(row, ["note", "message"]),
+          at: textValue(row, ["at", "createdAt", "updatedAt", "time"])
+        };
+      })
+    : [];
 
   return {
     id: id || orderNumber,
@@ -163,7 +182,7 @@ function mapOrder(row) {
     currency: textValue(item, ["currency"]) || "PKR",
     orderMode: textValue(item, ["orderMode", "fulfillmentType"]) || "delivery",
     paymentMethod: textValue(item, ["paymentMethod"]) || "cod",
-    deliveryAddress: textValue(item, ["deliveryAddress", "address"]),
+    deliveryAddress: textValue(item, ["deliveryAddress", "address", "customerAddress"]),
     selectedArea: textValue(item, ["selectedArea"]),
     customerName: textValue(item, ["customerName", "name"]),
     customerPhone: textValue(item, ["customerPhone", "contactNumber", "phone"]),
@@ -171,6 +190,12 @@ function mapOrder(row) {
     branchId: textValue(item, ["branchId"]),
     branchName: textValue(item, ["branchName"]),
     notes: textValue(item, ["notes"]),
+    assignedRiderId: textValue(item, ["assignedRiderId", "riderId"]),
+    assignedRiderName: textValue(item, ["assignedRiderName", "riderName"]),
+    assignedRiderPhone: textValue(item, ["assignedRiderPhone", "riderPhone"]),
+    assignedRiderImage: textValue(item, ["assignedRiderImage", "riderImage"]),
+    estimatedMinutes: numberValue(item, ["estimatedMinutes", "etaMinutes", "eta"], 0) || 35,
+    statusHistory,
     items,
     raw: item
   };

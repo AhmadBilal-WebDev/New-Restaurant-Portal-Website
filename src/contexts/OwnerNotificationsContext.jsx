@@ -63,8 +63,8 @@ function OwnerNotificationsProvider({ children }) {
   const seenOrderKeysRef = useRef(new Set());
   const disconnectRef = useRef(null);
   const soundLockRef = useRef(0);
-  const syncTimerRef = useRef(null);
   const seededRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
   const addToastRef = useRef(addToast);
   addToastRef.current = addToast;
 
@@ -157,27 +157,34 @@ function OwnerNotificationsProvider({ children }) {
 
   const refresh = useCallback(async () => {
     if (!isAdminLoggedIn || !getOwnerSession()?.token) return;
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     setLoading(true);
-    const result = await getRestaurantNotifications({
-      frontendDomainUrl: getFrontendDomainUrl()
-    });
-    if (result.ok) {
-      const list = result.notifications || [];
-      const merged = [];
-      const keys = new Set();
-      for (const n of list) {
-        const key = dedupeKey(n) || `id:${n.id}`;
-        if (keys.has(key)) continue;
-        keys.add(key);
-        merged.push(n);
-        if (n?.id) seenIdsRef.current.add(n.id);
-        if (key) seenOrderKeysRef.current.add(key);
+    let result;
+    try {
+      result = await getRestaurantNotifications({
+        frontendDomainUrl: getFrontendDomainUrl()
+      });
+      if (result.ok) {
+        const list = result.notifications || [];
+        const merged = [];
+        const keys = new Set();
+        for (const n of list) {
+          const key = dedupeKey(n) || `id:${n.id}`;
+          if (keys.has(key)) continue;
+          keys.add(key);
+          merged.push(n);
+          if (n?.id) seenIdsRef.current.add(n.id);
+          if (key) seenOrderKeysRef.current.add(key);
+        }
+        setNotifications(merged);
+        applyBell(result.bell, merged);
+        seededRef.current = true;
       }
-      setNotifications(merged);
-      applyBell(result.bell, merged);
-      seededRef.current = true;
+    } finally {
+      setLoading(false);
+      refreshInFlightRef.current = false;
     }
-    setLoading(false);
     return result;
   }, [applyBell, isAdminLoggedIn]);
 
@@ -269,6 +276,9 @@ function OwnerNotificationsProvider({ children }) {
     return refresh();
   }, [markAllRead, notifications, recomputeUnread, refresh, unreadCount]);
 
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
   useEffect(() => {
     if (!isAdminLoggedIn) {
       setNotifications([]);
@@ -280,8 +290,9 @@ function OwnerNotificationsProvider({ children }) {
       seenOrderKeysRef.current = new Set();
       return;
     }
-    refresh();
-  }, [isAdminLoggedIn, refresh]);
+    // Seed once on login — do not re-run when refresh identity changes
+    void refreshRef.current();
+  }, [isAdminLoggedIn]);
 
   // Stable socket connection — callbacks via refs (avoids reconnect churn / UI jerk)
   const upsertRef = useRef(upsertNotification);
@@ -314,20 +325,10 @@ function OwnerNotificationsProvider({ children }) {
           const already =
             seenIdsRef.current.has(notification.id) ||
             (key ? seenOrderKeysRef.current.has(key) : false);
+          // Socket upsert is enough — avoid hammering notifications API on every event
           upsertRef.current(notification, {
             toast: !already && !notification.isRead
           });
-          if (!already) {
-            if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-            syncTimerRef.current = window.setTimeout(() => {
-              getRestaurantNotifications({
-                frontendDomainUrl: getFrontendDomainUrl()
-              }).then((result) => {
-                if (!result.ok) return;
-                applyBellRef.current(result.bell, result.notifications);
-              });
-            }, 2500);
-          }
         }
       });
       if (cancelled) {
@@ -339,7 +340,6 @@ function OwnerNotificationsProvider({ children }) {
 
     return () => {
       cancelled = true;
-      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       if (disconnectRef.current) {
         disconnectRef.current();
         disconnectRef.current = null;
@@ -357,38 +357,43 @@ function OwnerNotificationsProvider({ children }) {
     return () => window.removeEventListener(OWNER_NOTIFICATION_EVENT, onExternal);
   }, []);
 
-  // Poll fallback: catch new notifications + ring sound even if socket hiccups (esp. mobile).
+  // Slow poll fallback only (socket is primary). Prevents notification API spam.
   useEffect(() => {
     if (!isAdminLoggedIn) return undefined;
 
     let cancelled = false;
+    let inFlight = false;
     const poll = async () => {
-      if (cancelled || document.visibilityState === "hidden") return;
+      if (cancelled || inFlight || document.visibilityState === "hidden") return;
       if (!seededRef.current) return;
+      inFlight = true;
+      try {
+        const result = await getRestaurantNotifications({
+          frontendDomainUrl: getFrontendDomainUrl()
+        });
+        if (cancelled || !result?.ok) return;
 
-      const result = await getRestaurantNotifications({
-        frontendDomainUrl: getFrontendDomainUrl()
-      });
-      if (cancelled || !result?.ok) return;
+        const list = result.notifications || [];
+        applyBellRef.current(result.bell, list);
 
-      const list = result.notifications || [];
-      applyBellRef.current(result.bell, list);
-
-      for (const n of list) {
-        if (!n?.id || n.isRead) continue;
-        const key = dedupeKey(n);
-        const already =
-          seenIdsRef.current.has(n.id) ||
-          (key ? seenOrderKeysRef.current.has(key) : false);
-        if (already) continue;
-        upsertRef.current(n, { toast: true });
+        for (const n of list) {
+          if (!n?.id || n.isRead) continue;
+          const key = dedupeKey(n);
+          const already =
+            seenIdsRef.current.has(n.id) ||
+            (key ? seenOrderKeysRef.current.has(key) : false);
+          if (already) continue;
+          upsertRef.current(n, { toast: true });
+        }
+      } finally {
+        inFlight = false;
       }
     };
 
     const intervalMs =
       typeof window !== "undefined" && window.matchMedia("(max-width: 768px)").matches
-        ? 4000
-        : 8000;
+        ? 30000
+        : 45000;
     const id = window.setInterval(poll, intervalMs);
     return () => {
       cancelled = true;

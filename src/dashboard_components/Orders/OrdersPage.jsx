@@ -2,8 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRestaurant } from '@/contexts/RestaurantContext';
 import { useBranchScope } from '@/shared/lib/useBranchScope';
 import { getFrontendDomainUrl } from '@/shared/lib/catalogApi';
-import { getRestaurantOrdersForBranches } from '@/shared/lib/restaurantOrdersApi';
-import { OWNER_ORDERS_REFRESH_EVENT } from '@/shared/lib/restaurantNotificationsApi';
+import {
+  confirmRestaurantOrder,
+  getRestaurantChefs,
+  getRestaurantOrdersForBranches,
+  rejectRestaurantOrder
+} from '@/shared/lib/restaurantOrdersApi';
+import {
+  emitOrdersRefresh,
+  OWNER_ORDERS_REFRESH_EVENT
+} from '@/shared/lib/restaurantNotificationsApi';
 import { useOwnerNotifications } from '@/contexts/OwnerNotificationsContext';
 import {
   Search,
@@ -21,16 +29,50 @@ import {
   BadgeCheck,
   Navigation,
   Rows3,
-  LayoutGrid
+  LayoutGrid,
+  Check,
+  Ban,
+  ChefHat,
+  Users
 } from "lucide-react";
 
 function statusSelectClass(status) {
-  if (status === "received") return "bg-purple-500/20 text-purple-400";
-  if (status === "confirmed") return "bg-blue-500/20 text-blue-400";
-  if (status === "preparing") return "bg-amber-500/20 text-amber-400";
-  if (status === "ready" || status === "out_for_delivery") return "bg-emerald-500/20 text-emerald-400";
-  if (status === "delivered" || status === "completed") return "bg-neutral-500/15 text-neutral-500";
+  const s = String(status || "");
+  if (s === "received" || s === "pending") return "bg-purple-500/20 text-purple-400";
+  if (s === "confirmed") return "bg-blue-500/20 text-blue-400";
+  if (s === "kitchen_accepted") return "bg-sky-500/20 text-sky-400";
+  if (s === "preparing") return "bg-amber-500/20 text-amber-400";
+  if (s === "packing") return "bg-orange-500/20 text-orange-400";
+  if (s === "ready") return "bg-emerald-500/20 text-emerald-400";
+  if (s === "out_for_delivery") return "bg-cyan-500/20 text-cyan-400";
+  if (s === "delivered" || s === "completed") return "bg-neutral-500/15 text-neutral-500";
   return "bg-red-500/20 text-red-400";
+}
+
+function statusLabel(status) {
+  const s = String(status || "").trim().toLowerCase();
+  if (s === "received" || s === "pending") return "Pending";
+  if (s === "confirmed") return "Confirmed";
+  if (s === "kitchen_accepted") return "Kitchen Accepted";
+  if (s === "preparing") return "Preparing";
+  if (s === "packing") return "Packing";
+  if (s === "ready") return "Ready";
+  if (s === "out_for_delivery") return "Out for Delivery";
+  if (s === "delivered" || s === "completed") return "Delivered";
+  if (s === "cancelled" || s === "rejected") return "Cancelled";
+  if (!s) return "—";
+  return s.replace(/_/g, " ");
+}
+
+function StatusBadge({ status, className = "" }) {
+  return (
+    <span
+      className={`inline-flex max-w-full items-center truncate rounded-full px-2.5 py-1 text-[9px] font-black uppercase tracking-wide ${statusSelectClass(status)} ${className}`}
+      title={statusLabel(status)}
+    >
+      {statusLabel(status)}
+    </span>
+  );
 }
 
 function paymentLabel(method, status) {
@@ -118,6 +160,16 @@ const OrdersPage = ({ initialSelectedOrder }) => {
       ? "cards"
       : "rows";
   });
+  const [actionBusyId, setActionBusyId] = useState("");
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectReason, setRejectReason] = useState("Out of stock");
+  const [assignTarget, setAssignTarget] = useState(null);
+  const [chefs, setChefs] = useState([]);
+  const [chefsLoading, setChefsLoading] = useState(false);
+  const [chefsMeta, setChefsMeta] = useState({ availableCount: 0, busyCount: 0 });
+  const [assignMode, setAssignMode] = useState("open"); // open | chef
+  const [selectedChefId, setSelectedChefId] = useState("");
+  const [assignNote, setAssignNote] = useState("Open kitchen");
   const clearedNotifsRef = useRef(false);
 
   const setLayout = (mode) => {
@@ -150,30 +202,46 @@ const OrdersPage = ({ initialSelectedOrder }) => {
     return name ? [name] : [];
   }, [liveBranches, activeBranchFilter, isAllBranches, resolveBranchApiName]);
 
+  const addToastRef = useRef(addToast);
+  addToastRef.current = addToast;
+  const branchNamesRef = useRef(branchNames);
+  branchNamesRef.current = branchNames;
+  const inFlightRef = useRef(false);
+  const branchKey = branchNames.join("|");
+
   const loadOrders = useCallback(async ({ silent = false } = {}) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     if (!silent) setLoading(true);
     setError("");
-    const domain = getFrontendDomainUrl();
-    const result = await getRestaurantOrdersForBranches({
-      frontendDomainUrl: domain,
-      branchNames
-    });
-    if (result.ok) {
-      setApiOrders(result.orders || []);
-      setLocalOverrides({});
-    } else {
-      setApiOrders([]);
-      setError(result.message || "Failed to load orders.");
-      if (!silent) {
-        addToast("Orders Load Failed", result.message || "Could not fetch orders.", "error");
+    try {
+      const result = await getRestaurantOrdersForBranches({
+        frontendDomainUrl: getFrontendDomainUrl(),
+        branchNames: branchNamesRef.current
+      });
+      if (result.ok) {
+        setApiOrders(result.orders || []);
+        setLocalOverrides({});
+      } else {
+        setApiOrders([]);
+        setError(result.message || "Failed to load orders.");
+        if (!silent) {
+          addToastRef.current?.(
+            "Orders Load Failed",
+            result.message || "Could not fetch orders.",
+            "error"
+          );
+        }
       }
+    } finally {
+      setLoading(false);
+      inFlightRef.current = false;
     }
-    setLoading(false);
-  }, [branchNames, addToast]);
+  }, []);
 
   useEffect(() => {
-    loadOrders();
-  }, [loadOrders]);
+    void loadOrders();
+  }, [loadOrders, branchKey]);
 
   // Opening Orders page clears order notification badges (bell + sidebar)
   useEffect(() => {
@@ -187,7 +255,7 @@ const OrdersPage = ({ initialSelectedOrder }) => {
     const onRefresh = () => {
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        loadOrders({ silent: true });
+        void loadOrders({ silent: true });
       }, 800);
     };
     window.addEventListener(OWNER_ORDERS_REFRESH_EVENT, onRefresh);
@@ -205,7 +273,12 @@ const OrdersPage = ({ initialSelectedOrder }) => {
   }, [apiOrders, localOverrides]);
 
   const filteredOrders = orders.filter((o) => {
-    const matchesStatus = statusFilter === "all" || o.status === statusFilter;
+    let matchesStatus = statusFilter === "all" || o.status === statusFilter;
+    if (statusFilter === "kitchen") {
+      matchesStatus = ["kitchen_accepted", "preparing", "packing"].includes(o.status);
+    } else if (statusFilter === "dispatch") {
+      matchesStatus = ["ready", "out_for_delivery"].includes(o.status);
+    }
     const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
       !q ||
@@ -219,8 +292,12 @@ const OrdersPage = ({ initialSelectedOrder }) => {
 
   const pendingCount = orders.filter((o) => o.status === "received").length;
   const confirmedCount = orders.filter((o) => o.status === "confirmed").length;
-  const preparingCount = orders.filter((o) => o.status === "preparing").length;
-  const deliveryCount = orders.filter((o) => o.status === "ready" || o.status === "out_for_delivery").length;
+  const kitchenCount = orders.filter((o) =>
+    ["kitchen_accepted", "preparing", "packing"].includes(o.status)
+  ).length;
+  const deliveryCount = orders.filter((o) =>
+    ["ready", "out_for_delivery"].includes(o.status)
+  ).length;
   const completedCount = orders.filter((o) => o.status === "delivered" || o.status === "completed").length;
   const totalCount = orders.length;
 
@@ -288,13 +365,120 @@ const OrdersPage = ({ initialSelectedOrder }) => {
     }
   };
 
-  const handleStatusUpdate = (orderId, status) => {
-    patchOrderLocally(orderId, { status });
+  const openAssignModal = async (order) => {
+    setAssignTarget(order);
+    setAssignMode("open");
+    setSelectedChefId("");
+    setAssignNote("Open kitchen");
+    setChefsLoading(true);
+    const result = await getRestaurantChefs({
+      frontendDomainUrl: getFrontendDomainUrl(),
+      branchName: order?.branchName || ""
+    });
+    setChefsLoading(false);
+    if (!result.ok) {
+      setChefs([]);
+      setChefsMeta({ availableCount: 0, busyCount: 0 });
+      addToast("Chefs load failed", result.message || "Could not load chefs.", "error");
+      return;
+    }
+    setChefs(result.chefs || []);
+    setChefsMeta({
+      availableCount: result.availableCount || 0,
+      busyCount: result.busyCount || 0
+    });
+  };
+
+  const handleAcceptOrder = async () => {
+    const order = assignTarget;
+    const orderId = order?.orderId || order?.id;
+    if (!orderId || actionBusyId) return;
+
+    const availableChefs = chefs.filter((c) => c.canAssign && !c.isBusy);
+    const chefId = assignMode === "chef" ? selectedChefId : "";
+    if (assignMode === "chef") {
+      if (!chefId) {
+        addToast("Pick a chef", "Select an available chef, or use Open Kitchen.", "error");
+        return;
+      }
+      const chef = availableChefs.find((c) => c.id === chefId);
+      if (!chef) {
+        addToast("Chef unavailable", "Only free chefs can be assigned.", "error");
+        return;
+      }
+    }
+
+    setActionBusyId(orderId);
+    const note =
+      assignNote.trim() ||
+      (chefId
+        ? `Assign to ${availableChefs.find((c) => c.id === chefId)?.name || "chef"}`
+        : "Open kitchen");
+    const result = await confirmRestaurantOrder({
+      orderId,
+      note,
+      assignedChefId: chefId,
+      openKitchen: !chefId,
+      frontendDomainUrl: getFrontendDomainUrl()
+    });
+    setActionBusyId("");
+    if (!result.ok) {
+      addToast("Accept failed", result.message || "Could not confirm order.", "error");
+      return;
+    }
+    const nextStatus = result.order?.status || "confirmed";
+    const chefName =
+      result.order?.assignedChefName ||
+      chefs.find((c) => c.id === chefId)?.name ||
+      "";
+    patchOrderLocally(orderId, {
+      status: nextStatus,
+      assignedChefId: chefId || result.order?.assignedChefId || "",
+      assignedChefName: chefName || result.order?.assignedChefName || "",
+      isOpenKitchen: !chefId,
+      ...(result.order || {})
+    });
+    setAssignTarget(null);
     addToast(
-      "Order Status Updated",
-      `Order moved to "${String(status).replace(/_/g, " ").toUpperCase()}".`,
-      "info"
+      "Order Accepted",
+      chefId
+        ? `${order.orderNumber || orderId} assigned to ${chefName || "chef"}.`
+        : `${order.orderNumber || orderId} sent to open kitchen.`,
+      "success"
     );
+    emitOrdersRefresh("order-confirmed");
+    void loadOrders({ silent: true });
+  };
+
+  const openRejectModal = (order) => {
+    setRejectTarget(order);
+    setRejectReason("Out of stock");
+  };
+
+  const handleRejectOrder = async () => {
+    const order = rejectTarget;
+    const orderId = order?.orderId || order?.id;
+    if (!orderId || actionBusyId) return;
+    const reason = rejectReason.trim() || "Out of stock";
+    setActionBusyId(orderId);
+    const result = await rejectRestaurantOrder({
+      orderId,
+      reason,
+      frontendDomainUrl: getFrontendDomainUrl()
+    });
+    setActionBusyId("");
+    if (!result.ok) {
+      addToast("Reject failed", result.message || "Could not reject order.", "error");
+      return;
+    }
+    patchOrderLocally(orderId, {
+      status: result.order?.status || "cancelled",
+      ...(result.order || {})
+    });
+    setRejectTarget(null);
+    addToast("Order Rejected", `${order.orderNumber || orderId} was rejected.`, "info");
+    emitOrdersRefresh("order-rejected");
+    void loadOrders({ silent: true });
   };
 
   const handleRiderAssign = (orderId, riderId) => {
@@ -392,8 +576,8 @@ const OrdersPage = ({ initialSelectedOrder }) => {
           { key: "all", label: "Total", count: totalCount, active: "border-[#FF5A1F]", labelClass: "text-neutral-400" },
           { key: "received", label: "New / Pending", count: pendingCount, active: "border-purple-500", labelClass: "text-purple-400" },
           { key: "confirmed", label: "Confirmed", count: confirmedCount, active: "border-blue-500", labelClass: "text-blue-400" },
-          { key: "preparing", label: "In Kitchen", count: preparingCount, active: "border-amber-500", labelClass: "text-amber-400" },
-          { key: "ready", label: "Out for Delivery", count: deliveryCount, active: "border-emerald-500", labelClass: "text-emerald-400" },
+          { key: "kitchen", label: "In Kitchen", count: kitchenCount, active: "border-amber-500", labelClass: "text-amber-400" },
+          { key: "dispatch", label: "Ready / Delivery", count: deliveryCount, active: "border-emerald-500", labelClass: "text-emerald-400" },
           { key: "delivered", label: "Delivered", count: completedCount, active: "border-neutral-400", labelClass: "text-neutral-400" }
         ].map((stat) => (
           <div
@@ -448,12 +632,13 @@ const OrdersPage = ({ initialSelectedOrder }) => {
           {filteredOrders.map((order) => {
             const phone = order.customerPhone || order.customerContactNumber || "";
             const pay = String(order.paymentMethod || "cod").toUpperCase();
+            const isPending = order.status === "received" || order.status === "pending";
             return (
               <div
                 key={order.orderId}
-                className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 min-h-[52px] hover:bg-[#191B20]/50 transition-colors"
+                className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 min-h-[56px] hover:bg-[#191B20]/50 transition-colors"
               >
-                <div className="min-w-0 flex-1 grid grid-cols-1 sm:grid-cols-[150px_minmax(160px,1.1fr)_minmax(140px,1fr)_64px_96px_128px] items-center gap-x-3 gap-y-1.5">
+                <div className="min-w-0 flex-1 grid grid-cols-1 sm:grid-cols-[140px_minmax(140px,1.1fr)_minmax(120px,1fr)_56px_88px] items-center gap-x-3 gap-y-1.5">
                   <div className="min-w-0">
                     <div className="font-mono font-bold text-white text-[11px] sm:text-xs truncate">
                       {order.orderNumber}
@@ -506,52 +691,56 @@ const OrdersPage = ({ initialSelectedOrder }) => {
                     {formatPrice(order.total)}
                   </div>
 
-                  <div className="hidden sm:block min-w-0">
-                    <select
-                      value={order.status}
-                      onChange={(e) => handleStatusUpdate(order.orderId, e.target.value)}
-                      className={`admin-select w-full px-2.5 py-1 pr-7 rounded-full text-[9px] font-black uppercase border border-transparent cursor-pointer ${statusSelectClass(order.status)}`}
-                    >
-                      <option value="received">Pending</option>
-                      <option value="confirmed">Confirmed</option>
-                      <option value="preparing">Preparing</option>
-                      <option value="ready">Out for Delivery</option>
-                      <option value="delivered">Delivered</option>
-                      <option value="cancelled">Cancelled</option>
-                    </select>
-                  </div>
-
                   <div className="sm:hidden flex items-center justify-between gap-2">
                     <span className="text-[10px] text-neutral-400 truncate min-w-0">
                       {phone || order.selectedArea || "—"} · {order.itemCount || 0} items · {pay}
                     </span>
-                    <select
-                      value={order.status}
-                      onChange={(e) => handleStatusUpdate(order.orderId, e.target.value)}
-                      className={`admin-select shrink-0 px-2.5 py-1 pr-7 rounded-full text-[9px] font-black uppercase border border-transparent cursor-pointer ${statusSelectClass(order.status)}`}
-                    >
-                      <option value="received">Pending</option>
-                      <option value="confirmed">Confirmed</option>
-                      <option value="preparing">Preparing</option>
-                      <option value="ready">Out for Delivery</option>
-                      <option value="delivered">Delivered</option>
-                      <option value="cancelled">Cancelled</option>
-                    </select>
+                    <StatusBadge status={order.status} />
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsInvoiceOpen(false);
-                    setSelectedOrder(order);
-                  }}
-                  className="inline-flex items-center gap-1.5 shrink-0 h-8 px-2.5 sm:px-3 rounded-lg bg-[#1D2128] hover:bg-[#FF5A1F]/15 border border-[#292D35] hover:border-[#FF5A1F]/40 text-neutral-200 hover:text-[#FF5A1F] text-[11px] font-bold transition-colors cursor-pointer"
-                  title="View details"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">View</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <StatusBadge status={order.status} className="hidden sm:inline-flex" />
+                  {isPending && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={Boolean(actionBusyId)}
+                        onClick={() => void openAssignModal(order)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-500/90 px-2 text-[10px] font-black text-black hover:bg-emerald-400 cursor-pointer disabled:opacity-60"
+                        title="Accept → Kitchen"
+                      >
+                        {actionBusyId === order.orderId ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
+                        <span className="hidden lg:inline">Accept</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(actionBusyId)}
+                        onClick={() => openRejectModal(order)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-500/90 px-2 text-[10px] font-black text-white hover:bg-red-500 cursor-pointer disabled:opacity-60"
+                        title="Reject"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsInvoiceOpen(false);
+                      setSelectedOrder(order);
+                    }}
+                    className="inline-flex items-center gap-1.5 shrink-0 h-8 px-2.5 sm:px-3 rounded-lg bg-[#1D2128] hover:bg-[#FF5A1F]/15 border border-[#292D35] hover:border-[#FF5A1F]/40 text-neutral-200 hover:text-[#FF5A1F] text-[11px] font-bold transition-colors cursor-pointer"
+                    title="View details"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">View</span>
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -592,26 +781,42 @@ const OrdersPage = ({ initialSelectedOrder }) => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 mt-auto">
-                <select
-                  value={order.status}
-                  onChange={(e) => handleStatusUpdate(order.orderId, e.target.value)}
-                  className={`admin-select flex-1 min-w-0 px-2.5 py-1.5 rounded-full text-[9px] font-black uppercase border border-transparent cursor-pointer ${statusSelectClass(order.status)}`}
-                >
-                  <option value="received">Pending</option>
-                  <option value="confirmed">Confirmed</option>
-                  <option value="preparing">Preparing</option>
-                  <option value="ready">Out for Delivery</option>
-                  <option value="delivered">Delivered</option>
-                  <option value="cancelled">Cancelled</option>
-                </select>
+              <div className="flex items-center gap-2 mt-auto flex-wrap">
+                <StatusBadge status={order.status} />
+                {(order.status === "received" || order.status === "pending") && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={Boolean(actionBusyId)}
+                      onClick={() => void openAssignModal(order)}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-500/90 px-2 text-[10px] font-black text-black hover:bg-emerald-400 cursor-pointer disabled:opacity-60"
+                      title="Accept → Kitchen"
+                    >
+                      {actionBusyId === order.orderId ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(actionBusyId)}
+                      onClick={() => openRejectModal(order)}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-500/90 px-2 text-[10px] font-black text-white hover:bg-red-500 cursor-pointer disabled:opacity-60"
+                      title="Reject"
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setIsInvoiceOpen(false);
                     setSelectedOrder(order);
                   }}
-                  className="inline-flex items-center gap-1.5 shrink-0 h-8 px-3 rounded-lg bg-[#1D2128] hover:bg-[#FF5A1F]/15 border border-[#292D35] hover:border-[#FF5A1F]/40 text-neutral-200 hover:text-[#FF5A1F] text-[11px] font-bold transition-colors cursor-pointer"
+                  className="ml-auto inline-flex items-center gap-1.5 shrink-0 h-8 px-3 rounded-lg bg-[#1D2128] hover:bg-[#FF5A1F]/15 border border-[#292D35] hover:border-[#FF5A1F]/40 text-neutral-200 hover:text-[#FF5A1F] text-[11px] font-bold transition-colors cursor-pointer"
                 >
                   <Eye className="w-3.5 h-3.5" />
                   View
@@ -634,9 +839,7 @@ const OrdersPage = ({ initialSelectedOrder }) => {
                   <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-[#FF5A1F]/15 text-[#FF5A1F] border border-[#FF5A1F]/30">
                     {selectedOrder.orderMode || selectedOrder.channel}
                   </span>
-                  <span className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded-md border border-transparent ${statusSelectClass(selectedOrder.status)}`}>
-                    {selectedOrder.status}
-                  </span>
+                  <StatusBadge status={selectedOrder.status} className="rounded-md" />
                 </div>
                 <p className="text-xs text-neutral-400 mt-0.5">
                   {selectedOrder.branchName} • {selectedOrder.createdAt}
@@ -862,8 +1065,66 @@ const OrdersPage = ({ initialSelectedOrder }) => {
               </div>
             )}
 
-            {/* Rider + status */}
+            {/* Accept / Reject for new orders */}
+            {(selectedOrder.status === "received" || selectedOrder.status === "pending") && (
+              <div className="pt-2 border-t border-[#292D35] space-y-2">
+                <div className="text-[11px] font-bold text-neutral-400 uppercase">
+                  Decision
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(actionBusyId)}
+                    onClick={() => void openAssignModal(selectedOrder)}
+                    className="inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {actionBusyId === selectedOrder.orderId ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Check className="w-4 h-4" />
+                    )}
+                    Accept → Kitchen
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(actionBusyId)}
+                    onClick={() => openRejectModal(selectedOrder)}
+                    className="inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-red-500/90 hover:bg-red-500 text-white text-xs font-black transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Ban className="w-4 h-4" />
+                    Reject Order
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Kitchen assignment + rider + status */}
             <div className="pt-2 border-t border-[#292D35] space-y-3">
+              <div>
+                <div className="text-[11px] font-bold text-neutral-400 uppercase mb-1.5">
+                  Kitchen Assignment
+                </div>
+                {(selectedOrder.assignedChefName || selectedOrder.assignedChefId) ? (
+                  <div className="rounded-xl border border-sky-500/20 bg-sky-500/10 px-3 py-2 text-xs text-sky-300 font-semibold flex items-center gap-2">
+                    <ChefHat className="w-4 h-4 shrink-0" />
+                    Assigned to {selectedOrder.assignedChefName || selectedOrder.assignedChefId}
+                  </div>
+                ) : selectedOrder.status === "confirmed" ||
+                  selectedOrder.status === "kitchen_accepted" ||
+                  selectedOrder.status === "preparing" ||
+                  selectedOrder.status === "packing" ||
+                  selectedOrder.status === "ready" ? (
+                  <div className="rounded-xl border border-[#FF5A1F]/20 bg-[#FF5A1F]/10 px-3 py-2 text-xs text-[#FFB08A] font-semibold flex items-center gap-2">
+                    <Users className="w-4 h-4 shrink-0" />
+                    Open kitchen — any chef can accept
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-neutral-500">
+                    Assign a chef when you accept this order.
+                  </div>
+                )}
+              </div>
+
               <div>
                 <div className="text-[11px] font-bold text-neutral-400 uppercase mb-1.5">
                   Assign Rider
@@ -895,44 +1156,252 @@ const OrdersPage = ({ initialSelectedOrder }) => {
 
               <div>
                 <div className="text-[11px] font-bold text-neutral-400 uppercase mb-1.5">
-                  Update Status
+                  Current Status
                 </div>
-                <select
-                  value={selectedOrder.status}
-                  onChange={(e) => handleStatusUpdate(selectedOrder.orderId, e.target.value)}
-                  className={`admin-select w-full px-3 py-2 rounded-xl text-[11px] font-black uppercase border border-transparent cursor-pointer mb-2 ${statusSelectClass(selectedOrder.status)}`}
-                >
-                  <option value="received">Pending / Received</option>
-                  <option value="confirmed">Confirmed</option>
-                  <option value="preparing">Preparing</option>
-                  <option value="ready">Out for Delivery</option>
-                  <option value="delivered">Delivered</option>
-                  <option value="cancelled">Cancelled</option>
-                </select>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-bold">
-                  <button
-                    type="button"
-                    onClick={() => handleStatusUpdate(selectedOrder.orderId, "confirmed")}
-                    className="py-2 rounded-xl bg-[#101216] hover:bg-blue-600 hover:text-white border border-[#292D35] text-neutral-300 transition-colors cursor-pointer"
-                  >
-                    Confirm Order
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStatusUpdate(selectedOrder.orderId, "preparing")}
-                    className="py-2 rounded-xl bg-[#101216] hover:bg-amber-500 hover:text-black border border-[#292D35] text-neutral-300 transition-colors cursor-pointer"
-                  >
-                    Send to Kitchen
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStatusUpdate(selectedOrder.orderId, "ready")}
-                    className="py-2 rounded-xl bg-[#101216] hover:bg-emerald-500 hover:text-black border border-[#292D35] text-neutral-300 transition-colors cursor-pointer"
-                  >
-                    Out for Delivery
-                  </button>
+                <StatusBadge status={selectedOrder.status} className="rounded-xl px-3 py-2 text-[11px]" />
+                <p className="mt-1.5 text-[10px] text-neutral-500">
+                  Status updates from kitchen / delivery flow — not editable here.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {assignTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[#292D35] bg-[#191B20] p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto no-scrollbar">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-white">Send to Kitchen</h3>
+                <p className="mt-1 text-xs text-neutral-400">
+                  {assignTarget.orderNumber || assignTarget.orderId}
+                  {assignTarget.branchName ? ` · ${assignTarget.branchName}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignTarget(null)}
+                className="rounded-lg p-1 text-neutral-400 hover:bg-[#252830] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2">
+                <div className="text-emerald-400/80 font-bold uppercase text-[9px]">Available</div>
+                <div className="mt-0.5 font-mono text-lg font-black text-emerald-300">
+                  {chefsMeta.availableCount}
                 </div>
               </div>
+              <div className="rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2">
+                <div className="text-amber-400/80 font-bold uppercase text-[9px]">Busy</div>
+                <div className="mt-0.5 font-mono text-lg font-black text-amber-300">
+                  {chefsMeta.busyCount}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAssignMode("open");
+                  setSelectedChefId("");
+                  setAssignNote("Open kitchen");
+                }}
+                className={`rounded-xl border px-3 py-3 text-left cursor-pointer transition-colors ${
+                  assignMode === "open"
+                    ? "border-[#FF5A1F] bg-[#FF5A1F]/10"
+                    : "border-[#292D35] bg-[#101216] hover:border-[#404550]"
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-black text-white">
+                  <Users className="w-4 h-4 text-[#FF5A1F]" />
+                  Open Kitchen
+                </div>
+                <p className="mt-1 text-[10px] text-neutral-400 leading-snug">
+                  All chefs get notified — any free chef can accept.
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAssignMode("chef");
+                  setAssignNote("Assign to chef");
+                }}
+                className={`rounded-xl border px-3 py-3 text-left cursor-pointer transition-colors ${
+                  assignMode === "chef"
+                    ? "border-[#FF5A1F] bg-[#FF5A1F]/10"
+                    : "border-[#292D35] bg-[#101216] hover:border-[#404550]"
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-black text-white">
+                  <ChefHat className="w-4 h-4 text-sky-400" />
+                  Assign Chef
+                </div>
+                <p className="mt-1 text-[10px] text-neutral-400 leading-snug">
+                  Only selected available chef sees & prepares this order.
+                </p>
+              </button>
+            </div>
+
+            {assignMode === "chef" ? (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase text-neutral-400">
+                  Available chefs
+                </div>
+                {chefsLoading ? (
+                  <div className="flex items-center gap-2 py-6 justify-center text-xs text-neutral-400">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#FF5A1F]" />
+                    Loading chefs…
+                  </div>
+                ) : chefs.filter((c) => c.canAssign && !c.isBusy).length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#292D35] px-3 py-6 text-center text-xs text-neutral-500">
+                    No free chefs right now. Use Open Kitchen instead.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-48 overflow-y-auto no-scrollbar">
+                    {chefs.map((chef) => {
+                      const free = chef.canAssign && !chef.isBusy;
+                      const selected = selectedChefId === chef.id;
+                      return (
+                        <button
+                          key={chef.id}
+                          type="button"
+                          disabled={!free}
+                          onClick={() => {
+                            if (!free) return;
+                            setSelectedChefId(chef.id);
+                            setAssignNote(`Assign to ${chef.name}`);
+                          }}
+                          className={`w-full flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                            !free
+                              ? "border-[#292D35] bg-[#101216]/60 opacity-55 cursor-not-allowed"
+                              : selected
+                                ? "border-sky-500/50 bg-sky-500/10 cursor-pointer"
+                                : "border-[#292D35] bg-[#101216] hover:border-[#404550] cursor-pointer"
+                          }`}
+                        >
+                          {chef.profilePitcher ? (
+                            <img
+                              src={chef.profilePitcher}
+                              alt={chef.name}
+                              className="w-9 h-9 rounded-full object-cover border border-[#292D35]"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-[#252830] flex items-center justify-center text-xs font-black text-neutral-300">
+                              {(chef.name || "?").charAt(0)}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-white truncate">{chef.name}</div>
+                            <div className="text-[10px] text-neutral-500 truncate">
+                              {(chef.branchNames || []).join(", ") || "All branches"}
+                              {chef.activeOrdersCount
+                                ? ` · ${chef.activeOrdersCount} active`
+                                : ""}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-black uppercase ${
+                              free
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : "bg-amber-500/15 text-amber-400"
+                            }`}
+                          >
+                            {free ? "Available" : "Busy"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            <label className="block space-y-1.5">
+              <span className="text-[11px] font-bold uppercase text-neutral-400">Note</span>
+              <input
+                value={assignNote}
+                onChange={(e) => setAssignNote(e.target.value)}
+                className="admin-field w-full rounded-xl px-3 py-2 text-sm"
+                placeholder="Open kitchen"
+              />
+            </label>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setAssignTarget(null)}
+                className="flex-1 rounded-xl border border-[#292D35] bg-[#101216] py-2.5 text-xs font-bold text-neutral-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(actionBusyId) || chefsLoading}
+                onClick={() => void handleAcceptOrder()}
+                className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-xs font-black text-black cursor-pointer disabled:opacity-60"
+              >
+                {actionBusyId ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                {assignMode === "chef" ? "Assign & Confirm" : "Open Kitchen"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {rejectTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#292D35] bg-[#191B20] p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-white">Reject Order</h3>
+                <p className="mt-1 text-xs text-neutral-400">
+                  {rejectTarget.orderNumber || rejectTarget.orderId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="rounded-lg p-1 text-neutral-400 hover:bg-[#252830] hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <label className="block text-xs font-bold text-neutral-400 uppercase">
+              Reason
+              <textarea
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                rows={3}
+                className="admin-field mt-1.5 w-full rounded-xl px-3 py-2 text-sm"
+                placeholder="Out of stock"
+              />
+            </label>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="flex-1 rounded-xl border border-[#292D35] bg-[#101216] py-2.5 text-xs font-bold text-neutral-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(actionBusyId)}
+                onClick={() => void handleRejectOrder()}
+                className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-red-500 py-2.5 text-xs font-black text-white cursor-pointer disabled:opacity-60"
+              >
+                {actionBusyId ? <Loader2 className="w-4 h-4 animate-spin" /> : <Ban className="w-4 h-4" />}
+                Reject
+              </button>
             </div>
           </div>
         </div>
