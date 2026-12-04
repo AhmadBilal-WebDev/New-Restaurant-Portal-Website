@@ -6,13 +6,17 @@ import { getFrontendDomainUrl } from '@/shared/lib/catalogApi';
 import {
   getKitchenOrders,
   getRestaurantOrders,
+  isPickupOrder,
   kitchenAcceptOrder,
   kitchenMarkReady,
   kitchenMoveToPacking,
+  kitchenReleaseOrder,
   kitchenRejectOrder,
   kitchenStartPreparing
 } from '@/shared/lib/restaurantOrdersApi';
 import { OWNER_ORDERS_REFRESH_EVENT, emitOrdersRefresh } from '@/shared/lib/restaurantNotificationsApi';
+import { useAdminNavigate } from '@/dashboard_components/useAdminNavigate';
+import { useAdminOrderBridge } from '@/dashboard_components/Layout/adminOrderBridge';
 import {
   ensureUnlockListeners,
   playOrderAlertSound,
@@ -38,7 +42,8 @@ import {
   Activity,
   CircleDot,
   Utensils,
-  Users
+  Users,
+  ArrowRight
 } from 'lucide-react';
 
 function statusOf(order) {
@@ -115,7 +120,15 @@ function stepIndexForStatus(status) {
   if (s === 'kitchen_accepted') return 1;
   if (s === 'preparing') return 2;
   if (s === 'packing') return 3;
-  if (s === 'ready' || s === 'out_for_delivery' || s === 'delivered' || s === 'completed') return 4;
+  if (
+    s === 'ready' ||
+    s === 'awaiting_delivery' ||
+    s === 'out_for_delivery' ||
+    s === 'delivered' ||
+    s === 'completed'
+  ) {
+    return 4;
+  }
   return 0;
 }
 
@@ -158,7 +171,7 @@ const COLUMN_META = {
   },
   ready: {
     title: 'Ready',
-    hint: 'Ready for delivery / pickup.',
+    hint: 'Hold here, then release to Orders for rider assign.',
     header: 'bg-[#10B981] text-white',
     wrap: 'bg-[#E9FBF3] border-[#A7F3D0]',
     wrapDark: 'bg-[#0F2A20] border-[#065F46]',
@@ -316,6 +329,8 @@ function OrderCard({
 
 const KitchenPage = () => {
   const { addToast, formatPrice, adminTheme } = useRestaurant();
+  const navigateAdmin = useAdminNavigate();
+  const { setSelectedOrder } = useAdminOrderBridge();
   const isDark = adminTheme !== 'light';
 
   const [orders, setOrders] = useState([]);
@@ -502,7 +517,11 @@ const KitchenPage = () => {
       if (!t || t < todayStart) continue;
       todayTotal += 1;
       const st = statusOf(order);
-      if (['ready', 'out_for_delivery', 'delivered', 'completed'].includes(st)) {
+      if (
+        ['ready', 'awaiting_delivery', 'delivery_assigned', 'out_for_delivery', 'delivered', 'completed'].includes(
+          st
+        )
+      ) {
         completed += 1;
       }
     }
@@ -731,11 +750,11 @@ const KitchenPage = () => {
                   () =>
                     kitchenMarkReady({
                       orderId: ord.orderId,
-                      note: 'Ready',
+                      note: 'Kitchen ready — waiting at Ready desk',
                       frontendDomainUrl: getFrontendDomainUrl()
                     }),
-                  'Ready',
-                  `Order ${ord.orderNumber} marked ready`
+                  'Ready desk',
+                  `Order ${ord.orderNumber} moved to Ready desk`
                 )
               }
               className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-[12px] font-black cursor-pointer ${COLUMN_META.packing.btn}`}
@@ -756,18 +775,55 @@ const KitchenPage = () => {
           order={ord}
           selected={selectedId === ord.orderId}
           onSelect={(o) => setSelectedId(o.orderId || o.id)}
-          busy={false}
+          busy={busyId === ord.orderId}
           formatPrice={formatPrice}
           isDark={isDark}
           action={
-            <div
-              className={`w-full rounded-xl py-2.5 text-center text-[12px] font-black ${COLUMN_META.ready.btn}`}
+            <button
+              type="button"
+              disabled={Boolean(busyId)}
+              onClick={() =>
+                void (async () => {
+                  const orderId = ord.orderId || ord.id;
+                  if (!orderId || busyId) return;
+                  setBusyId(orderId);
+                  const result = await kitchenReleaseOrder({
+                    orderId,
+                    note: 'Released from kitchen to main orders — ready for rider assign',
+                    frontendDomainUrl: getFrontendDomainUrl()
+                  });
+                  setBusyId('');
+                  if (!result.ok) {
+                    addToast?.(
+                      'Release failed',
+                      result.message || 'Could not release order to Orders.',
+                      'error'
+                    );
+                    return;
+                  }
+                  setSelectedOrder?.(result.order || ord);
+                  emitOrdersRefresh('kitchen-release');
+                  addToast?.(
+                    'Released to Orders',
+                    result.message ||
+                      (isPickupOrder(ord)
+                        ? `${ord.orderNumber} → Orders · complete pickup.`
+                        : `${ord.orderNumber} → Orders · assign rider next.`),
+                    'success'
+                  );
+                  void loadOrders({ silent: true });
+                  navigateAdmin('orders');
+                })()
+              }
+              className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-[12px] font-black cursor-pointer disabled:opacity-60 ${COLUMN_META.ready.btn}`}
             >
-              <span className="inline-flex items-center justify-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Ready for Handoff
-              </span>
-            </div>
+              {busyId === ord.orderId ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ArrowRight className="h-3.5 w-3.5" />
+              )}
+              {isPickupOrder(ord) ? 'Release to Orders · Pickup' : 'Release to Orders · Assign Rider'}
+            </button>
           }
         />
       )

@@ -400,9 +400,20 @@ const CustomerSite = ({ onOpenAdmin }) => {
         setLatestOrder((prev) => {
           if (!prev) return null;
           let mappedStatus = "received";
-          if (match.status === "preparing") mappedStatus = "preparing";
-          if (match.status === "ready" || match.status === "on_the_way") mappedStatus = "on_the_way";
-          if (match.status === "delivered" || match.status === "completed") mappedStatus = "delivered";
+          const st = String(match.status || "").toLowerCase();
+          if (["confirmed", "kitchen_accepted", "preparing", "packing"].includes(st)) {
+            mappedStatus = "preparing";
+          }
+          if (
+            st === "ready" ||
+            st === "awaiting_delivery" ||
+            st === "delivery_assigned" ||
+            st === "out_for_delivery" ||
+            st === "on_the_way"
+          ) {
+            mappedStatus = "on_the_way";
+          }
+          if (st === "delivered" || st === "completed") mappedStatus = "delivered";
           return { ...prev, status: mappedStatus };
         });
       }

@@ -53,6 +53,18 @@ function isChefStaff(access = getStaffAccess()) {
   const role = text(access.roleName).toLowerCase();
   return role === "chef" || role.includes("chef") || role.includes("kitchen");
 }
+function isDeliveryStaff(access = getStaffAccess()) {
+  if (!access) return false;
+  const role = text(access.roleName).toLowerCase();
+  return (
+    role === "delivery" ||
+    role === "delivery boy" ||
+    role === "delivery_boy" ||
+    role === "rider" ||
+    role.includes("delivery") ||
+    role.includes("rider")
+  );
+}
 function getCurrentStaffId() {
   const access = getStaffAccess();
   if (access?.id) return access.id;
@@ -114,6 +126,7 @@ export {
   getCurrentStaffId,
   getStaffAccess,
   isChefStaff,
+  isDeliveryStaff,
   isStaffSession,
   staffLiveBranches
 };

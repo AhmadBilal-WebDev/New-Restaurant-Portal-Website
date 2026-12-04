@@ -513,7 +513,13 @@ function statusBadgeClass(status) {
   if (s === "delivered" || s === "completed") return "bg-emerald-50 text-emerald-700 border-emerald-200";
   if (s === "cancelled" || s === "canceled") return "bg-red-50 text-red-700 border-red-200";
   if (s === "preparing" || s === "confirmed") return "bg-orange-50 text-orange-700 border-orange-200";
-  if (s === "out_for_delivery" || s === "ready" || s === "on_the_way") {
+  if (
+    s === "out_for_delivery" ||
+    s === "ready" ||
+    s === "awaiting_delivery" ||
+    s === "delivery_assigned" ||
+    s === "on_the_way"
+  ) {
     return "bg-sky-50 text-sky-700 border-sky-200";
   }
   return "bg-[#FFF5F5] text-[#E51B23] border-[#FFD4D6]";

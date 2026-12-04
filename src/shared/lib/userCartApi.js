@@ -408,10 +408,36 @@ function mapServerCartToLocalItems(cart) {
 }
 
 function mapPaymentMethod(method) {
-  const value = String(method || "cash").trim().toLowerCase();
-  if (value === "cash" || value === "cod" || value === "cash_on_delivery") return "cod";
-  if (value === "card" || value === "card_on_delivery") return "card";
-  return value || "cod";
+  const value = String(method || "cod")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+
+  if (
+    value === "cod" ||
+    value === "cash" ||
+    value === "cash_on_delivery" ||
+    value === "cashondelivery"
+  ) {
+    return "cod";
+  }
+  if (value === "card" || value === "card_on_delivery" || value === "pos") {
+    return "card";
+  }
+  if (
+    value === "wallet" ||
+    value === "apple_pay" ||
+    value === "online_wallet" ||
+    value === "jazzcash" ||
+    value === "easypaisa" ||
+    value === "jazz_cash" ||
+    value === "easy_paisa"
+  ) {
+    return "wallet";
+  }
+  if (value === "other") return "other";
+  // API only allows: cod | card | wallet | other
+  return "cod";
 }
 
 /**
@@ -653,6 +679,7 @@ export {
   checkoutUserCart,
   clearUserCart,
   getUserCart,
+  mapPaymentMethod,
   mapServerCartToLocalItems,
   removeUserCartItem,
   resolveCartLineUnitPrice,

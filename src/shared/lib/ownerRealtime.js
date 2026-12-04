@@ -146,13 +146,26 @@ async function connectOwnerRealtime({
     const notification = normalizeSocketNotification(payload);
     if (!notification) return;
 
+    const stage = String(
+      notification.orderStatus ||
+        notification.order?.status ||
+        notification.status ||
+        notification.type ||
+        ""
+    )
+      .trim()
+      .toLowerCase();
     const key =
       notification.id ||
-      (notification.orderId ? `order:${notification.orderId}` : "") ||
-      (notification.orderNumber ? `ordno:${notification.orderNumber}` : "");
+      (notification.orderId
+        ? `order:${notification.orderId}:${stage || "update"}`
+        : "") ||
+      (notification.orderNumber
+        ? `ordno:${notification.orderNumber}:${stage || "update"}`
+        : "");
     if (key) {
       const lastAt = recentKeys.get(key) || 0;
-      if (Date.now() - lastAt < 8000) return;
+      if (Date.now() - lastAt < 4000) return;
       recentKeys.set(key, Date.now());
       // Keep map small
       if (recentKeys.size > 80) {
@@ -162,8 +175,8 @@ async function connectOwnerRealtime({
     }
 
     onNotification?.(notification, payload);
-    if (notification.type === "new_order" || notification.orderId) {
-      emitOrdersRefresh("socket-new-order");
+    if (notification.type === "new_order" || notification.orderId || stage) {
+      emitOrdersRefresh(stage ? `socket-${stage}` : "socket-order-update");
     }
   };
 

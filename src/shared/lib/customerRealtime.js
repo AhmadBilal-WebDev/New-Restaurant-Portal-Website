@@ -84,6 +84,35 @@ function resolveSocketUrl(socketUrl) {
   return socketUrl;
 }
 
+function customerStatusCopy(status, orderNumber) {
+  const s = String(status || "").toLowerCase().replace(/[\s-]+/g, "_");
+  const ord = orderNumber ? String(orderNumber) : "Your order";
+  if (s === "confirmed") return { title: "Order confirmed", message: `${ord} is with the kitchen.` };
+  if (s === "kitchen_accepted") return { title: "Kitchen accepted", message: `${ord} is queued to cook.` };
+  if (s === "preparing") return { title: "Preparing", message: `${ord} is being cooked.` };
+  if (s === "packing") return { title: "Packing", message: `${ord} is being packed.` };
+  if (s === "ready") return { title: "Ready", message: `${ord} is ready at the restaurant.` };
+  if (s === "awaiting_delivery" || s === "awaiting_rider") {
+    return { title: "Finding your rider", message: `${ord} is waiting for a delivery partner.` };
+  }
+  if (s === "delivery_assigned" || s === "rider_assigned") {
+    return { title: "Rider assigned", message: `${ord} has a rider on the way soon.` };
+  }
+  if (s === "out_for_delivery" || s === "on_the_way") {
+    return { title: "Out for delivery", message: `${ord} is on the way.` };
+  }
+  if (s === "delivered" || s === "completed") {
+    return { title: "Delivered", message: `${ord} was delivered. Enjoy!` };
+  }
+  if (s === "cancelled" || s === "canceled" || s === "rejected") {
+    return { title: "Order cancelled", message: `${ord} was cancelled.` };
+  }
+  return {
+    title: "Order update",
+    message: s ? `${ord} is now ${s.replace(/_/g, " ")}.` : `${ord} was updated.`
+  };
+}
+
 function normalizeCustomerOrderPayload(payload) {
   const record = asRecord(payload) || {};
   const nested =
@@ -95,16 +124,13 @@ function normalizeCustomerOrderPayload(payload) {
   const orderNumber = textValue(nested, ["orderNumber", "orderId", "id"]);
   const status = textValue(nested, ["status", "orderStatus"]);
   if (!orderId && !orderNumber && !status) return null;
+  const copy = customerStatusCopy(status, orderNumber || orderId);
   return {
     orderId: orderId || orderNumber,
     orderNumber: orderNumber || orderId,
     status: status || "",
-    title: textValue(record, ["title"]) || "Order update",
-    message:
-      textValue(record, ["message"]) ||
-      (status
-        ? `Your order ${orderNumber || orderId || ""} is now ${status.replace(/_/g, " ")}.`
-        : "Your order was updated."),
+    title: textValue(record, ["title"]) || copy.title,
+    message: textValue(record, ["message"]) || copy.message,
     raw: record
   };
 }

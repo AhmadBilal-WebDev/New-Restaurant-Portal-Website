@@ -3,9 +3,13 @@ import { useRestaurant } from '@/contexts/RestaurantContext';
 import { useBranchScope } from '@/shared/lib/useBranchScope';
 import { getFrontendDomainUrl } from '@/shared/lib/catalogApi';
 import {
+  assignOrderDelivery,
   confirmRestaurantOrder,
   getRestaurantChefs,
   getRestaurantOrdersForBranches,
+  getRestaurantRiders,
+  isPickupOrder,
+  markOrderDelivered,
   rejectRestaurantOrder
 } from '@/shared/lib/restaurantOrdersApi';
 import {
@@ -44,6 +48,8 @@ function statusSelectClass(status) {
   if (s === "preparing") return "bg-amber-500/20 text-amber-400";
   if (s === "packing") return "bg-orange-500/20 text-orange-400";
   if (s === "ready") return "bg-emerald-500/20 text-emerald-400";
+  if (s === "awaiting_delivery") return "bg-teal-500/20 text-teal-300";
+  if (s === "delivery_assigned") return "bg-indigo-500/20 text-indigo-300";
   if (s === "out_for_delivery") return "bg-cyan-500/20 text-cyan-400";
   if (s === "delivered" || s === "completed") return "bg-neutral-500/15 text-neutral-500";
   return "bg-red-500/20 text-red-400";
@@ -52,11 +58,13 @@ function statusSelectClass(status) {
 function statusLabel(status) {
   const s = String(status || "").trim().toLowerCase();
   if (s === "received" || s === "pending") return "Pending";
-  if (s === "confirmed") return "Confirmed";
+  if (s === "confirmed") return "In Kitchen";
   if (s === "kitchen_accepted") return "Kitchen Accepted";
   if (s === "preparing") return "Preparing";
   if (s === "packing") return "Packing";
-  if (s === "ready") return "Ready";
+  if (s === "ready") return "Ready (Kitchen)";
+  if (s === "awaiting_delivery") return "Awaiting Rider";
+  if (s === "delivery_assigned") return "Rider Assigned";
   if (s === "out_for_delivery") return "Out for Delivery";
   if (s === "delivered" || s === "completed") return "Delivered";
   if (s === "cancelled" || s === "rejected") return "Cancelled";
@@ -136,7 +144,6 @@ function AddonsList({ addons, formatPrice }) {
 
 const OrdersPage = ({ initialSelectedOrder }) => {
   const {
-    riders,
     formatPrice,
     addToast,
     config
@@ -170,6 +177,13 @@ const OrdersPage = ({ initialSelectedOrder }) => {
   const [assignMode, setAssignMode] = useState("open"); // open | chef
   const [selectedChefId, setSelectedChefId] = useState("");
   const [assignNote, setAssignNote] = useState("Open kitchen");
+  const [riderAssignTarget, setRiderAssignTarget] = useState(null);
+  const [ridersApi, setRidersApi] = useState([]);
+  const [ridersLoading, setRidersLoading] = useState(false);
+  const [ridersMeta, setRidersMeta] = useState({ availableCount: 0, busyCount: 0 });
+  const [riderAssignMode, setRiderAssignMode] = useState("open"); // open | rider
+  const [selectedRiderId, setSelectedRiderId] = useState("");
+  const [riderAssignNote, setRiderAssignNote] = useState("Open delivery");
   const clearedNotifsRef = useRef(false);
 
   const setLayout = (mode) => {
@@ -275,9 +289,13 @@ const OrdersPage = ({ initialSelectedOrder }) => {
   const filteredOrders = orders.filter((o) => {
     let matchesStatus = statusFilter === "all" || o.status === statusFilter;
     if (statusFilter === "kitchen") {
-      matchesStatus = ["kitchen_accepted", "preparing", "packing"].includes(o.status);
+      matchesStatus = ["confirmed", "kitchen_accepted", "preparing", "packing"].includes(o.status);
     } else if (statusFilter === "dispatch") {
-      matchesStatus = ["ready", "out_for_delivery"].includes(o.status);
+      matchesStatus = [
+        "awaiting_delivery",
+        "delivery_assigned",
+        "out_for_delivery"
+      ].includes(o.status);
     }
     const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
@@ -293,10 +311,10 @@ const OrdersPage = ({ initialSelectedOrder }) => {
   const pendingCount = orders.filter((o) => o.status === "received").length;
   const confirmedCount = orders.filter((o) => o.status === "confirmed").length;
   const kitchenCount = orders.filter((o) =>
-    ["kitchen_accepted", "preparing", "packing"].includes(o.status)
+    ["confirmed", "kitchen_accepted", "preparing", "packing"].includes(o.status)
   ).length;
   const deliveryCount = orders.filter((o) =>
-    ["ready", "out_for_delivery"].includes(o.status)
+    ["awaiting_delivery", "delivery_assigned", "out_for_delivery"].includes(o.status)
   ).length;
   const completedCount = orders.filter((o) => o.status === "delivered" || o.status === "completed").length;
   const totalCount = orders.length;
@@ -481,15 +499,105 @@ const OrdersPage = ({ initialSelectedOrder }) => {
     void loadOrders({ silent: true });
   };
 
-  const handleRiderAssign = (orderId, riderId) => {
-    const rider = riders.find((r) => r.id === riderId);
-    if (!rider) return;
-    patchOrderLocally(orderId, {
-      assignedRiderId: rider.id,
-      assignedRiderName: rider.name,
-      assignedRiderPhone: rider.phone
+  const openRiderAssignModal = async (order) => {
+    setRiderAssignTarget(order);
+    setRiderAssignMode("open");
+    setSelectedRiderId("");
+    setRiderAssignNote("Open delivery");
+    setRidersLoading(true);
+    const result = await getRestaurantRiders({
+      frontendDomainUrl: getFrontendDomainUrl(),
+      branchName: order?.branchName || ""
     });
-    addToast("Rider Assigned", `${rider.name} assigned to order.`, "success");
+    setRidersLoading(false);
+    if (!result.ok) {
+      setRidersApi([]);
+      setRidersMeta({ availableCount: 0, busyCount: 0 });
+      addToast("Riders load failed", result.message || "Could not load riders.", "error");
+      return;
+    }
+    setRidersApi(result.riders || []);
+    setRidersMeta({
+      availableCount: result.availableCount || 0,
+      busyCount: result.busyCount || 0
+    });
+  };
+
+  const handleAssignRider = async () => {
+    const order = riderAssignTarget;
+    const orderId = order?.orderId || order?.id;
+    if (!orderId || actionBusyId) return;
+
+    const available = ridersApi.filter((r) => r.canAssign && !r.isBusy);
+    const riderId = riderAssignMode === "rider" ? selectedRiderId : "";
+    if (riderAssignMode === "rider") {
+      if (!riderId) {
+        addToast("Pick a rider", "Select an available rider, or use Open Delivery.", "error");
+        return;
+      }
+      if (!available.find((r) => r.id === riderId)) {
+        addToast("Rider unavailable", "Only free riders can be assigned.", "error");
+        return;
+      }
+    }
+
+    setActionBusyId(orderId);
+    const riderName = ridersApi.find((r) => r.id === riderId)?.name || "";
+    const note =
+      riderAssignNote.trim() ||
+      (riderId ? `Assign to ${riderName || "rider"}` : "Open delivery");
+    const result = await assignOrderDelivery({
+      orderId,
+      assignedRiderId: riderId,
+      openDelivery: !riderId,
+      note,
+      frontendDomainUrl: getFrontendDomainUrl()
+    });
+    setActionBusyId("");
+    if (!result.ok) {
+      addToast("Assign failed", result.message || "Could not assign delivery.", "error");
+      return;
+    }
+    patchOrderLocally(orderId, {
+      status: result.order?.status || "delivery_assigned",
+      assignedRiderId: riderId || result.order?.assignedRiderId || "",
+      assignedRiderName: riderName || result.order?.assignedRiderName || "",
+      isOpenDelivery: !riderId,
+      ...(result.order || {})
+    });
+    setRiderAssignTarget(null);
+    addToast(
+      "Delivery assigned",
+      riderId
+        ? `${order.orderNumber || orderId} assigned to ${riderName || "rider"}.`
+        : `${order.orderNumber || orderId} sent to open delivery.`,
+      "success"
+    );
+    emitOrdersRefresh("delivery-assigned");
+    void loadOrders({ silent: true });
+  };
+
+  const handlePickupComplete = async (order) => {
+    const orderId = order?.orderId || order?.id;
+    if (!orderId || actionBusyId) return;
+    setActionBusyId(orderId);
+    const result = await markOrderDelivered({
+      orderId,
+      note: "Customer picked up",
+      frontendDomainUrl: getFrontendDomainUrl()
+    });
+    setActionBusyId("");
+    if (!result.ok) {
+      addToast("Pickup failed", result.message || "Could not complete pickup.", "error");
+      return;
+    }
+    patchOrderLocally(orderId, {
+      status: result.order?.status || "delivered",
+      ...(result.order || {})
+    });
+    addToast("Pickup complete", `${order.orderNumber || orderId} marked delivered.`, "success");
+    emitOrdersRefresh("pickup-delivered");
+    void loadOrders({ silent: true });
   };
 
   const lineName = (item) => item?.product?.name || item?.name || "Item";
@@ -577,7 +685,7 @@ const OrdersPage = ({ initialSelectedOrder }) => {
           { key: "received", label: "New / Pending", count: pendingCount, active: "border-purple-500", labelClass: "text-purple-400" },
           { key: "confirmed", label: "Confirmed", count: confirmedCount, active: "border-blue-500", labelClass: "text-blue-400" },
           { key: "kitchen", label: "In Kitchen", count: kitchenCount, active: "border-amber-500", labelClass: "text-amber-400" },
-          { key: "dispatch", label: "Ready / Delivery", count: deliveryCount, active: "border-emerald-500", labelClass: "text-emerald-400" },
+          { key: "dispatch", label: "Awaiting / Delivery", count: deliveryCount, active: "border-emerald-500", labelClass: "text-emerald-400" },
           { key: "delivered", label: "Delivered", count: completedCount, active: "border-neutral-400", labelClass: "text-neutral-400" }
         ].map((stat) => (
           <div
@@ -633,6 +741,9 @@ const OrdersPage = ({ initialSelectedOrder }) => {
             const phone = order.customerPhone || order.customerContactNumber || "";
             const pay = String(order.paymentMethod || "cod").toUpperCase();
             const isPending = order.status === "received" || order.status === "pending";
+            const awaitingRider = order.status === "awaiting_delivery";
+            const readyPickup = awaitingRider && isPickupOrder(order);
+            const readyDelivery = awaitingRider && !isPickupOrder(order);
             return (
               <div
                 key={order.orderId}
@@ -728,6 +839,34 @@ const OrdersPage = ({ initialSelectedOrder }) => {
                       </button>
                     </>
                   )}
+                  {readyDelivery && (
+                    <button
+                      type="button"
+                      disabled={Boolean(actionBusyId)}
+                      onClick={() => void openRiderAssignModal(order)}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-cyan-500/90 px-2 text-[10px] font-black text-black hover:bg-cyan-400 cursor-pointer disabled:opacity-60"
+                      title="Assign rider / open delivery"
+                    >
+                      <Bike className="w-3.5 h-3.5" />
+                      <span className="hidden lg:inline">Rider</span>
+                    </button>
+                  )}
+                  {readyPickup && (
+                    <button
+                      type="button"
+                      disabled={Boolean(actionBusyId)}
+                      onClick={() => void handlePickupComplete(order)}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-sky-500/90 px-2 text-[10px] font-black text-black hover:bg-sky-400 cursor-pointer disabled:opacity-60"
+                      title="Mark picked up"
+                    >
+                      {actionBusyId === order.orderId ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span className="hidden lg:inline">Pickup</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -809,6 +948,27 @@ const OrdersPage = ({ initialSelectedOrder }) => {
                       <Ban className="w-3.5 h-3.5" />
                     </button>
                   </>
+                )}
+                {order.status === "awaiting_delivery" && !isPickupOrder(order) && (
+                  <button
+                    type="button"
+                    disabled={Boolean(actionBusyId)}
+                    onClick={() => void openRiderAssignModal(order)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-cyan-500/90 px-2 text-[10px] font-black text-black hover:bg-cyan-400 cursor-pointer disabled:opacity-60"
+                  >
+                    <Bike className="w-3.5 h-3.5" />
+                    Rider
+                  </button>
+                )}
+                {order.status === "awaiting_delivery" && isPickupOrder(order) && (
+                  <button
+                    type="button"
+                    disabled={Boolean(actionBusyId)}
+                    onClick={() => void handlePickupComplete(order)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-sky-500/90 px-2 text-[10px] font-black text-black hover:bg-sky-400 cursor-pointer disabled:opacity-60"
+                  >
+                    Pickup Done
+                  </button>
                 )}
                 <button
                   type="button"
@@ -1127,29 +1287,52 @@ const OrdersPage = ({ initialSelectedOrder }) => {
 
               <div>
                 <div className="text-[11px] font-bold text-neutral-400 uppercase mb-1.5">
-                  Assign Rider
+                  Delivery Assignment
                 </div>
-                <select
-                  value={selectedOrder.assignedRiderId || ""}
-                  onChange={(e) => handleRiderAssign(selectedOrder.orderId, e.target.value)}
-                  className="admin-field admin-select w-full rounded-xl px-3 py-2 text-xs focus:border-[#FF5A1F] cursor-pointer"
-                >
-                  <option value="">Assign Delivery Rider</option>
-                  {riders.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({(r.vehicleType || "bike").toUpperCase()})
-                    </option>
-                  ))}
-                </select>
-                {selectedOrder.assignedRiderName && (
-                  <div className="text-[10px] text-emerald-400 font-semibold mt-1.5 flex items-center gap-1">
-                    <Bike className="w-3 h-3" />
-                    <span>
-                      {selectedOrder.assignedRiderName}
-                      {selectedOrder.assignedRiderPhone
-                        ? ` · ${selectedOrder.assignedRiderPhone}`
-                        : ""}
-                    </span>
+                {selectedOrder.status === "awaiting_delivery" && !isPickupOrder(selectedOrder) ? (
+                  <button
+                    type="button"
+                    disabled={Boolean(actionBusyId)}
+                    onClick={() => void openRiderAssignModal(selectedOrder)}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-500 py-2.5 text-xs font-black text-black cursor-pointer disabled:opacity-60"
+                  >
+                    <Bike className="w-4 h-4" />
+                    Assign Rider / Open Delivery
+                  </button>
+                ) : selectedOrder.status === "awaiting_delivery" && isPickupOrder(selectedOrder) ? (
+                  <button
+                    type="button"
+                    disabled={Boolean(actionBusyId)}
+                    onClick={() => void handlePickupComplete(selectedOrder)}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-sky-500 py-2.5 text-xs font-black text-black cursor-pointer disabled:opacity-60"
+                  >
+                    {actionBusyId === selectedOrder.orderId ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Check className="w-4 h-4" />
+                    )}
+                    Mark Customer Picked Up
+                  </button>
+                ) : selectedOrder.assignedRiderName || selectedOrder.assignedRiderId ? (
+                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300 font-semibold flex items-center gap-2">
+                    <Bike className="w-4 h-4 shrink-0" />
+                    Rider: {selectedOrder.assignedRiderName || selectedOrder.assignedRiderId}
+                    {selectedOrder.assignedRiderPhone
+                      ? ` · ${selectedOrder.assignedRiderPhone}`
+                      : ""}
+                  </div>
+                ) : selectedOrder.status === "delivery_assigned" ? (
+                  <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-300 font-semibold flex items-center gap-2">
+                    <Users className="w-4 h-4 shrink-0" />
+                    Open delivery — waiting for a rider to accept
+                  </div>
+                ) : selectedOrder.status === "ready" ? (
+                  <div className="text-[11px] text-neutral-500">
+                    Still at kitchen Ready desk — release from Kitchen first.
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-neutral-500">
+                    After kitchen releases the order, assign a rider here.
                   </div>
                 )}
               </div>
@@ -1351,6 +1534,195 @@ const OrdersPage = ({ initialSelectedOrder }) => {
                   <Check className="w-4 h-4" />
                 )}
                 {assignMode === "chef" ? "Assign & Confirm" : "Open Kitchen"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {riderAssignTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[#292D35] bg-[#191B20] p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto no-scrollbar">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-white">Send to Delivery</h3>
+                <p className="mt-1 text-xs text-neutral-400">
+                  {riderAssignTarget.orderNumber || riderAssignTarget.orderId}
+                  {riderAssignTarget.branchName ? ` · ${riderAssignTarget.branchName}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRiderAssignTarget(null)}
+                className="rounded-lg p-1 text-neutral-400 hover:bg-[#252830] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2">
+                <div className="text-emerald-400/80 font-bold uppercase text-[9px]">Available</div>
+                <div className="mt-0.5 font-mono text-lg font-black text-emerald-300">
+                  {ridersMeta.availableCount}
+                </div>
+              </div>
+              <div className="rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2">
+                <div className="text-amber-400/80 font-bold uppercase text-[9px]">Busy</div>
+                <div className="mt-0.5 font-mono text-lg font-black text-amber-300">
+                  {ridersMeta.busyCount}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRiderAssignMode("open");
+                  setSelectedRiderId("");
+                  setRiderAssignNote("Open delivery");
+                }}
+                className={`rounded-xl border px-3 py-3 text-left cursor-pointer transition-colors ${
+                  riderAssignMode === "open"
+                    ? "border-[#FF5A1F] bg-[#FF5A1F]/10"
+                    : "border-[#292D35] bg-[#101216] hover:border-[#404550]"
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-black text-white">
+                  <Users className="w-4 h-4 text-[#FF5A1F]" />
+                  Open Delivery
+                </div>
+                <p className="mt-1 text-[10px] text-neutral-400 leading-snug">
+                  All riders get notified — any free rider can accept.
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRiderAssignMode("rider");
+                  setRiderAssignNote("Assign to rider");
+                }}
+                className={`rounded-xl border px-3 py-3 text-left cursor-pointer transition-colors ${
+                  riderAssignMode === "rider"
+                    ? "border-[#FF5A1F] bg-[#FF5A1F]/10"
+                    : "border-[#292D35] bg-[#101216] hover:border-[#404550]"
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-black text-white">
+                  <Bike className="w-4 h-4 text-cyan-400" />
+                  Assign Rider
+                </div>
+                <p className="mt-1 text-[10px] text-neutral-400 leading-snug">
+                  Only selected available rider sees & delivers this order.
+                </p>
+              </button>
+            </div>
+
+            {riderAssignMode === "rider" ? (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase text-neutral-400">
+                  Available riders
+                </div>
+                {ridersLoading ? (
+                  <div className="flex items-center gap-2 py-6 justify-center text-xs text-neutral-400">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#FF5A1F]" />
+                    Loading riders…
+                  </div>
+                ) : ridersApi.filter((r) => r.canAssign && !r.isBusy).length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#292D35] px-3 py-6 text-center text-xs text-neutral-500">
+                    No free riders right now. Use Open Delivery instead.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-48 overflow-y-auto no-scrollbar">
+                    {ridersApi.map((rider) => {
+                      const free = rider.canAssign && !rider.isBusy;
+                      const selected = selectedRiderId === rider.id;
+                      return (
+                        <button
+                          key={rider.id}
+                          type="button"
+                          disabled={!free}
+                          onClick={() => {
+                            if (!free) return;
+                            setSelectedRiderId(rider.id);
+                            setRiderAssignNote(`Assign to ${rider.name}`);
+                          }}
+                          className={`w-full flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                            !free
+                              ? "border-[#292D35] bg-[#101216]/60 opacity-55 cursor-not-allowed"
+                              : selected
+                                ? "border-cyan-500/50 bg-cyan-500/10 cursor-pointer"
+                                : "border-[#292D35] bg-[#101216] hover:border-[#404550] cursor-pointer"
+                          }`}
+                        >
+                          {rider.profilePitcher ? (
+                            <img
+                              src={rider.profilePitcher}
+                              alt={rider.name}
+                              className="w-9 h-9 rounded-full object-cover border border-[#292D35]"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-[#252830] flex items-center justify-center text-xs font-black text-neutral-300">
+                              {(rider.name || "?").charAt(0)}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-white truncate">{rider.name}</div>
+                            <div className="text-[10px] text-neutral-500 truncate">
+                              {(rider.branchNames || []).join(", ") || "All branches"}
+                              {rider.activeOrdersCount
+                                ? ` · ${rider.activeOrdersCount} active`
+                                : ""}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-black uppercase ${
+                              free
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : "bg-amber-500/15 text-amber-400"
+                            }`}
+                          >
+                            {free ? "Available" : "Busy"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            <label className="block space-y-1.5">
+              <span className="text-[11px] font-bold uppercase text-neutral-400">Note</span>
+              <input
+                value={riderAssignNote}
+                onChange={(e) => setRiderAssignNote(e.target.value)}
+                className="admin-field w-full rounded-xl px-3 py-2 text-sm"
+                placeholder="Open delivery"
+              />
+            </label>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setRiderAssignTarget(null)}
+                className="flex-1 rounded-xl border border-[#292D35] bg-[#101216] py-2.5 text-xs font-bold text-neutral-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(actionBusyId) || ridersLoading}
+                onClick={() => void handleAssignRider()}
+                className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-500 py-2.5 text-xs font-black text-black cursor-pointer disabled:opacity-60"
+              >
+                {actionBusyId ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Bike className="w-4 h-4" />
+                )}
+                {riderAssignMode === "rider" ? "Assign & Send" : "Open Delivery"}
               </button>
             </div>
           </div>

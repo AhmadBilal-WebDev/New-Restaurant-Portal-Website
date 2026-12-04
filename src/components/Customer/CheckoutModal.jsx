@@ -35,7 +35,7 @@ const CheckoutModal = ({
   const [zipCode, setZipCode] = useState("");
   const [deliveryNotes, setDeliveryNotes] = useState("");
   const [tipPercentage, setTipPercentage] = useState(0);
-  const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [paymentMethod, setPaymentMethod] = useState("cod");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [placedOrder, setPlacedOrder] = useState(null);
 
@@ -52,7 +52,16 @@ const CheckoutModal = ({
     setZipCode(draft?.zipCode || "");
     setDeliveryNotes(draft?.deliveryNotes || "");
     setTipPercentage(Number(draft?.tipPercentage) || 0);
-    setPaymentMethod(draft?.paymentMethod || "cash");
+    const rawPay = String(draft?.paymentMethod || "cod").toLowerCase();
+    const normalizedPay =
+      rawPay === "cash" || rawPay === "cash_on_delivery"
+        ? "cod"
+        : rawPay === "apple_pay" || rawPay === "online_wallet" || rawPay === "jazzcash" || rawPay === "easypaisa"
+          ? "wallet"
+          : rawPay === "card" || rawPay === "wallet" || rawPay === "other" || rawPay === "cod"
+            ? rawPay
+            : "cod";
+    setPaymentMethod(normalizedPay);
     setPlacedOrder(null);
     setIsSubmitting(false);
   }, [isOpen, orderMode, customerUser, selectedArea, selectedBranch]);
@@ -455,26 +464,26 @@ const CheckoutModal = ({
                 </label>
                 <div className="grid grid-cols-3 gap-2">
                   <button
-      type="button"
-      onClick={() => setPaymentMethod("cash")}
-      className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${paymentMethod === "cash" ? "border-[#E51B23] bg-[#FFF9EF] ring-1 ring-[#E51B23]" : "border-[#EEE7DC] hover:border-neutral-300"}`}
-    >
+                    type="button"
+                    onClick={() => setPaymentMethod("cod")}
+                    className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${paymentMethod === "cod" ? "border-[#E51B23] bg-[#FFF9EF] ring-1 ring-[#E51B23]" : "border-[#EEE7DC] hover:border-neutral-300"}`}
+                  >
                     <div className="text-xs font-black text-[#191919]">Cash On Delivery</div>
                     <span className="text-[10px] text-neutral-500">Pay when arrived</span>
                   </button>
                   <button
-      type="button"
-      onClick={() => setPaymentMethod("card")}
-      className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${paymentMethod === "card" ? "border-[#E51B23] bg-[#FFF9EF] ring-1 ring-[#E51B23]" : "border-[#EEE7DC] hover:border-neutral-300"}`}
-    >
+                    type="button"
+                    onClick={() => setPaymentMethod("card")}
+                    className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${paymentMethod === "card" ? "border-[#E51B23] bg-[#FFF9EF] ring-1 ring-[#E51B23]" : "border-[#EEE7DC] hover:border-neutral-300"}`}
+                  >
                     <div className="text-xs font-black text-[#191919]">Card On Delivery</div>
                     <span className="text-[10px] text-neutral-500">Rider POS machine</span>
                   </button>
                   <button
-      type="button"
-      onClick={() => setPaymentMethod("apple_pay")}
-      className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${paymentMethod === "apple_pay" ? "border-[#E51B23] bg-[#FFF9EF] ring-1 ring-[#E51B23]" : "border-[#EEE7DC] hover:border-neutral-300"}`}
-    >
+                    type="button"
+                    onClick={() => setPaymentMethod("wallet")}
+                    className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${paymentMethod === "wallet" ? "border-[#E51B23] bg-[#FFF9EF] ring-1 ring-[#E51B23]" : "border-[#EEE7DC] hover:border-neutral-300"}`}
+                  >
                     <div className="text-xs font-black text-[#191919]">Online Wallet</div>
                     <span className="text-[10px] text-neutral-500">JazzCash / Easypaisa</span>
                   </button>

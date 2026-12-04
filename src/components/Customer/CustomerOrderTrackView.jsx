@@ -25,6 +25,7 @@ const DELIVERY_STEPS = [
   { key: 'preparing', label: 'Preparing Your Food', icon: ChefHat },
   { key: 'packing', label: 'Packing', icon: Box },
   { key: 'ready', label: 'Ready', icon: PackageCheck },
+  { key: 'awaiting_delivery', label: 'Finding Your Rider', icon: Bike },
   { key: 'out_for_delivery', label: 'Out for Delivery', icon: Bike },
   { key: 'delivered', label: 'Delivered', icon: PackageCheck }
 ];
@@ -36,6 +37,7 @@ const PICKUP_STEPS = [
   { key: 'preparing', label: 'Preparing Your Food', icon: ChefHat },
   { key: 'packing', label: 'Packing', icon: Box },
   { key: 'ready', label: 'Ready for Pickup', icon: PackageCheck },
+  { key: 'awaiting_delivery', label: 'Ready at Counter', icon: PackageCheck },
   { key: 'delivered', label: 'Picked Up', icon: PackageCheck }
 ];
 
@@ -53,6 +55,14 @@ function normalizeStatus(status) {
   if (s === 'packing' || s === 'packed') return 'packing';
   if (s === 'ready') return 'ready';
   if (
+    s === 'awaiting_delivery' ||
+    s === 'awaiting_rider' ||
+    s === 'delivery_assigned' ||
+    s === 'rider_assigned'
+  ) {
+    return 'awaiting_delivery';
+  }
+  if (
     s === 'out_for_delivery' ||
     s === 'on_the_way' ||
     s === 'on_delivery' ||
@@ -68,10 +78,11 @@ function normalizeStatus(status) {
 function stepIndexForStatus(status, steps) {
   const key = normalizeStatus(status);
   if (key === 'cancelled') return 0;
-  // Pickup has no out_for_delivery — treat that as ready/delivered progress.
-  const mapped = key === 'out_for_delivery' && !steps.some((s) => s.key === 'out_for_delivery')
-    ? 'ready'
-    : key;
+  // Pickup has no out_for_delivery — treat that as awaiting/ready progress.
+  let mapped = key;
+  if (key === 'out_for_delivery' && !steps.some((s) => s.key === 'out_for_delivery')) {
+    mapped = steps.some((s) => s.key === 'awaiting_delivery') ? 'awaiting_delivery' : 'ready';
+  }
   const idx = steps.findIndex((step) => step.key === mapped);
   return idx >= 0 ? idx : 0;
 }

@@ -32,6 +32,37 @@ function apiMessage(data, fallback) {
   return textValue(record, ["message", "error", "msg"]) || fallback;
 }
 
+function normalizePaymentMethod(method) {
+  const value = String(method || "cod")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  if (
+    value === "cod" ||
+    value === "cash" ||
+    value === "cash_on_delivery" ||
+    value === "cashondelivery"
+  ) {
+    return "cod";
+  }
+  if (value === "card" || value === "card_on_delivery" || value === "pos") {
+    return "card";
+  }
+  if (
+    value === "wallet" ||
+    value === "apple_pay" ||
+    value === "online_wallet" ||
+    value === "jazzcash" ||
+    value === "easypaisa" ||
+    value === "jazz_cash" ||
+    value === "easy_paisa"
+  ) {
+    return "wallet";
+  }
+  if (value === "other") return "other";
+  return "cod";
+}
+
 function withQuery(path, frontendDomainUrl) {
   const query = new URLSearchParams();
   if (frontendDomainUrl) query.set("frontendDomainUrl", frontendDomainUrl);
@@ -293,10 +324,11 @@ function buildPlaceOrderPayload({
     deliveryAddress:
       textValue(req, ["deliveryAddress"]) ||
       textValue(checkout.fulfillment, ["deliveryAddress"]),
-    paymentMethod:
+    paymentMethod: normalizePaymentMethod(
       textValue(req, ["paymentMethod"]) ||
-      textValue(checkout.fulfillment, ["paymentMethod"]) ||
-      "cod",
+        textValue(checkout.fulfillment, ["paymentMethod"]) ||
+        "cod"
+    ),
     deliveryFee: numberValue(req, ["deliveryFee"], numberValue(checkout.priceSummary, ["deliveryFee"], 0)),
     notes: textValue(req, ["notes"]) || textValue(checkout.fulfillment, ["notes"]),
     items: buildPlaceOrderItems(sourceItems),

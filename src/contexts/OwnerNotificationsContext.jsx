@@ -13,9 +13,11 @@ import { useRestaurant } from "@/contexts/RestaurantContext";
 import { getFrontendDomainUrl } from "@/shared/lib/catalogApi";
 import { connectOwnerRealtime } from "@/shared/lib/ownerRealtime";
 import {
+  filterNotificationsForViewer,
   getRestaurantNotifications,
   markAllRestaurantNotificationsRead,
   markRestaurantNotificationRead,
+  notificationVisibleToViewer,
   OWNER_NOTIFICATION_EVENT
 } from "@/shared/lib/restaurantNotificationsApi";
 import { getOwnerSession } from "@/shared/lib/ownerSession";
@@ -24,6 +26,13 @@ import {
   playOrderAlertSound,
   unlockOrderAlertSound
 } from "@/shared/lib/orderAlertSound";
+import {
+  getCurrentStaffId,
+  getStaffAccess,
+  isChefStaff,
+  isDeliveryStaff,
+  isStaffSession
+} from "@/shared/lib/staffAccess";
 
 const OwnerNotificationsContext = createContext({
   notifications: [],
@@ -41,13 +50,33 @@ const OwnerNotificationsContext = createContext({
 
 function dedupeKey(notification) {
   if (!notification) return "";
-  if (notification.orderId) return `order:${notification.orderId}`;
-  if (notification.orderNumber) return `ordno:${notification.orderNumber}`;
+  const status = String(
+    notification.orderStatus || notification.order?.status || notification.status || ""
+  )
+    .trim()
+    .toLowerCase();
+  const type = String(notification.type || "").trim().toLowerCase();
+  const stage = status || type || "update";
+  if (notification.orderId) return `order:${notification.orderId}:${stage}`;
+  if (notification.orderNumber) return `ordno:${notification.orderNumber}:${stage}`;
   return notification.id ? `id:${notification.id}` : "";
 }
 
 function isOrderNotification(n) {
   return Boolean(n && (n.type === "new_order" || n.orderId || n.orderNumber));
+}
+
+function getNotificationViewer() {
+  const staff = isStaffSession();
+  const access = getStaffAccess();
+  const chef = staff && isChefStaff(access);
+  const rider = staff && isDeliveryStaff(access);
+  return {
+    isOwner: !staff || (!chef && !rider),
+    isChef: Boolean(chef),
+    isRider: Boolean(rider),
+    staffId: getCurrentStaffId()
+  };
 }
 
 function OwnerNotificationsProvider({ children }) {
@@ -67,6 +96,8 @@ function OwnerNotificationsProvider({ children }) {
   const refreshInFlightRef = useRef(false);
   const addToastRef = useRef(addToast);
   addToastRef.current = addToast;
+  const viewerRef = useRef(getNotificationViewer());
+  viewerRef.current = getNotificationViewer();
 
   useEffect(() => {
     ensureUnlockListeners();
@@ -98,12 +129,15 @@ function OwnerNotificationsProvider({ children }) {
 
   const applyBell = useCallback((bell, list) => {
     const fromList = Array.isArray(list) ? list.filter((n) => !n.isRead).length : 0;
+    // Prefer filtered list count for staff; owner may use API bell when list not provided
     const nextUnread =
-      typeof bell?.unreadCount === "number" ? bell.unreadCount : fromList;
+      Array.isArray(list)
+        ? fromList
+        : typeof bell?.unreadCount === "number"
+          ? bell.unreadCount
+          : fromList;
     setUnreadCount(Math.max(0, nextUnread));
-    setHasUnread(
-      typeof bell?.hasUnread === "boolean" ? bell.hasUnread : nextUnread > 0
-    );
+    setHasUnread(nextUnread > 0);
   }, []);
 
   const recomputeUnread = useCallback((list) => {
@@ -114,6 +148,9 @@ function OwnerNotificationsProvider({ children }) {
 
   const upsertNotification = useCallback((notification, { toast = false } = {}) => {
     if (!notification?.id) return false;
+    if (!notificationVisibleToViewer(notification, viewerRef.current)) {
+      return false;
+    }
     const key = dedupeKey(notification);
     const alreadySeen =
       seenIdsRef.current.has(notification.id) ||
@@ -147,8 +184,8 @@ function OwnerNotificationsProvider({ children }) {
     if (toast && !alreadySeen && !notification.isRead) {
       ringAlert();
       addToastRef.current?.(
-        notification.title || "New order",
-        notification.message || "A new order just arrived.",
+        notification.title || "Alert",
+        notification.message || "Tap bell for details.",
         "success"
       );
     }
@@ -166,7 +203,10 @@ function OwnerNotificationsProvider({ children }) {
         frontendDomainUrl: getFrontendDomainUrl()
       });
       if (result.ok) {
-        const list = result.notifications || [];
+        const list = filterNotificationsForViewer(
+          result.notifications || [],
+          viewerRef.current
+        );
         const merged = [];
         const keys = new Set();
         for (const n of list) {
@@ -373,7 +413,10 @@ function OwnerNotificationsProvider({ children }) {
         });
         if (cancelled || !result?.ok) return;
 
-        const list = result.notifications || [];
+        const list = filterNotificationsForViewer(
+          result.notifications || [],
+          viewerRef.current
+        );
         applyBellRef.current(result.bell, list);
 
         for (const n of list) {

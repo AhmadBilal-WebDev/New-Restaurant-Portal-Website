@@ -20,11 +20,47 @@ async function POST(request) {
     );
   }
 
+  // Backend only accepts: cod | card | wallet | other
+  const rawPay = String(body?.paymentMethod || "cod")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  let paymentMethod = "cod";
+  if (
+    rawPay === "cod" ||
+    rawPay === "cash" ||
+    rawPay === "cash_on_delivery" ||
+    rawPay === "cashondelivery"
+  ) {
+    paymentMethod = "cod";
+  } else if (rawPay === "card" || rawPay === "card_on_delivery" || rawPay === "pos") {
+    paymentMethod = "card";
+  } else if (
+    rawPay === "wallet" ||
+    rawPay === "apple_pay" ||
+    rawPay === "online_wallet" ||
+    rawPay === "jazzcash" ||
+    rawPay === "easypaisa" ||
+    rawPay === "jazz_cash" ||
+    rawPay === "easy_paisa"
+  ) {
+    paymentMethod = "wallet";
+  } else if (rawPay === "other") {
+    paymentMethod = "other";
+  }
+
+  const normalizedBody = {
+    ...(body || {}),
+    paymentMethod
+  };
+
   const baseUrl = API_BASE_URL.replace(/\/$/, "");
   const target = new URL(`${baseUrl}/api/restaurant/user/checkout`);
   const frontendDomainUrl =
     request.nextUrl.searchParams.get("frontendDomainUrl") ||
-    (typeof body?.frontendDomainUrl === "string" ? body.frontendDomainUrl : "");
+    (typeof normalizedBody?.frontendDomainUrl === "string"
+      ? normalizedBody.frontendDomainUrl
+      : "");
   if (frontendDomainUrl) {
     target.searchParams.set("frontendDomainUrl", frontendDomainUrl);
   }
@@ -39,7 +75,7 @@ async function POST(request) {
         Accept: "application/json",
         ...(authHeader ? { Authorization: authHeader } : {})
       },
-      body: JSON.stringify(body || {}),
+      body: JSON.stringify(normalizedBody),
       cache: "no-store"
     });
 

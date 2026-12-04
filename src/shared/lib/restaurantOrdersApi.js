@@ -62,12 +62,26 @@ function extractOrdersList(data) {
   return [];
 }
 
-/** Map API status → dashboard status keys (preserve kitchen pipeline). */
+/** Map API status → dashboard status keys (preserve kitchen + delivery pipeline). */
 function normalizeStatus(raw) {
   const status = String(raw || "").trim().toLowerCase().replace(/-/g, "_");
   if (!status) return "received";
   if (status === "pending" || status === "new" || status === "placed") return "received";
   if (status === "kitchen_accepted" || status === "kitchenaccepted") return "kitchen_accepted";
+  if (
+    status === "awaiting_delivery" ||
+    status === "awaiting_rider" ||
+    status === "ready_for_delivery"
+  ) {
+    return "awaiting_delivery";
+  }
+  if (
+    status === "delivery_assigned" ||
+    status === "rider_assigned" ||
+    status === "assigned_to_rider"
+  ) {
+    return "delivery_assigned";
+  }
   if (status === "out_for_delivery" || status === "on_the_way" || status === "on_delivery") {
     return "out_for_delivery";
   }
@@ -321,6 +335,10 @@ function mapOwnerOrder(row, index = 0) {
       textValue(item, ["assignedRiderPhone", "riderPhone"]) ||
       textValue(asRecord(item.rider), ["phone", "contactNumber"]) ||
       "",
+    riderAssignedAt:
+      textValue(item, ["riderAssignedAt", "deliveryAssignedAt"]) || null,
+    deliveryAssignedAt: textValue(item, ["deliveryAssignedAt"]) || null,
+    isOpenDelivery: item.isOpenDelivery === true,
     assignedChefId:
       textValue(item, ["assignedChefId", "chefId"]) ||
       textValue(asRecord(item.assignedChef) || asRecord(item.chef), ["id", "_id"]) ||
@@ -345,6 +363,7 @@ function mapOwnerOrder(row, index = 0) {
     preparingAt: textValue(item, ["preparingAt"]) || null,
     packingAt: textValue(item, ["packingAt"]) || null,
     readyAt: textValue(item, ["readyAt"]) || null,
+    releasedFromKitchenAt: textValue(item, ["releasedFromKitchenAt"]) || null,
     outForDeliveryAt: textValue(item, ["outForDeliveryAt"]) || null,
     deliveredAt: textValue(item, ["deliveredAt"]) || null,
     rejectReason: textValue(item, ["rejectReason"]) || "",
@@ -510,6 +529,8 @@ async function putOrderAction(orderId, actionPath, body, frontendDomainUrl) {
       order,
       nextStep: textValue(record, ["nextStep"]) || "",
       nextApi: textValue(record, ["nextApi"]) || "",
+      chefAvailable:
+        typeof record.chefAvailable === "boolean" ? record.chefAvailable : null,
       prepareStartsInMinutes: numberValue(record, ["prepareStartsInMinutes"], 0) || null,
       prepareStartsAt: textValue(record, ["prepareStartsAt"]) || null
     };
@@ -760,6 +781,15 @@ async function kitchenMarkReady({
   return putOrderAction(orderId, "kitchen/ready", { note }, frontendDomainUrl);
 }
 
+/** Ready desk → main Orders (`awaiting_delivery`) for rider assign. */
+async function kitchenReleaseOrder({
+  orderId,
+  note = "Released from kitchen to main orders — ready for rider assign",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "kitchen/release", { note }, frontendDomainUrl);
+}
+
 async function kitchenRejectOrder({
   orderId,
   reason = "Items not available",
@@ -773,6 +803,7 @@ async function markOrderOutForDelivery({
   note = "Rider left",
   frontendDomainUrl = getFrontendDomainUrl()
 } = {}) {
+  // Legacy path — prefer assign + accept flow
   return putOrderAction(orderId, "delivery", { note }, frontendDomainUrl);
 }
 
@@ -784,22 +815,149 @@ async function markOrderDelivered({
   return putOrderAction(orderId, "delivered", { note }, frontendDomainUrl);
 }
 
+function mapRiderStaff(raw, index = 0) {
+  const mapped = mapChef(raw, index);
+  return {
+    ...mapped,
+    roleName: mapped.roleName || "Delivery Boy"
+  };
+}
+
+async function getRestaurantRiders({
+  frontendDomainUrl = getFrontendDomainUrl(),
+  branchName = "",
+  branchId = ""
+} = {}) {
+  const query = new URLSearchParams();
+  if (frontendDomainUrl) query.set("frontendDomainUrl", frontendDomainUrl);
+  if (branchName) query.set("branchName", branchName);
+  if (branchId) query.set("branchId", branchId);
+
+  try {
+    const response = await fetch(
+      `/api/restaurant/orders/riders${query.toString() ? `?${query}` : ""}`,
+      {
+        method: "GET",
+        headers: authHeaders(),
+        cache: "no-store"
+      }
+    );
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (response.status === 401) expireOwnerSession();
+
+    const record = asRecord(data) || {};
+    const ok = response.ok && record.success !== false;
+    const listRaw = Array.isArray(record.riders)
+      ? record.riders
+      : Array.isArray(record.data)
+        ? record.data
+        : Array.isArray(data)
+          ? data
+          : [];
+    const riders = listRaw.map(mapRiderStaff).filter(Boolean);
+
+    return {
+      ok,
+      status: response.status,
+      data,
+      message: apiMessage(
+        data,
+        response.ok ? "Riders fetched successfully" : "Failed to load riders."
+      ),
+      riders,
+      count: numberValue(record, ["count"], riders.length),
+      availableCount:
+        numberValue(record, ["availableCount"], 0) ||
+        riders.filter((r) => r.canAssign || !r.isBusy).length,
+      busyCount:
+        numberValue(record, ["busyCount"], 0) ||
+        riders.filter((r) => r.isBusy || !r.canAssign).length
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 503,
+      data: null,
+      message: error instanceof Error ? error.message : "Network error",
+      riders: [],
+      count: 0,
+      availableCount: 0,
+      busyCount: 0
+    };
+  }
+}
+
+async function assignOrderDelivery({
+  orderId,
+  assignedRiderId = "",
+  openDelivery = false,
+  note = "",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  const riderId = String(assignedRiderId || "").trim();
+  const body =
+    riderId && !openDelivery
+      ? {
+          assignedRiderId: riderId,
+          note: note || "Assign to rider"
+        }
+      : {
+          note: note || "Open delivery"
+        };
+  return putOrderAction(orderId, "delivery/assign", body, frontendDomainUrl);
+}
+
+async function acceptOrderDelivery({
+  orderId,
+  note = "Rider accepted — out for delivery",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(orderId, "delivery/accept", { note }, frontendDomainUrl);
+}
+
+async function rejectOrderDelivery({
+  orderId,
+  reason = "Unable to deliver",
+  note = "",
+  frontendDomainUrl = getFrontendDomainUrl()
+} = {}) {
+  return putOrderAction(
+    orderId,
+    "delivery/reject",
+    { reason: reason || note || "Unable to deliver" },
+    frontendDomainUrl
+  );
+}
+
 export {
+  acceptOrderDelivery,
+  assignOrderDelivery,
   confirmRestaurantOrder,
   getKitchenOrders,
   getRestaurantChefs,
   getRestaurantOrders,
   getRestaurantOrdersForBranches,
+  getRestaurantRiders,
   isPickupOrder,
   kitchenAcceptOrder,
   kitchenMarkReady,
   kitchenMoveToPacking,
+  kitchenReleaseOrder,
   kitchenRejectOrder,
   kitchenStartPreparing,
   mapChef,
   mapOwnerOrder,
+  mapRiderStaff,
   markOrderDelivered,
   markOrderOutForDelivery,
   normalizeStatus,
+  rejectOrderDelivery,
   rejectRestaurantOrder
 };

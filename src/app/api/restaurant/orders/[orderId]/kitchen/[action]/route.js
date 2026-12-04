@@ -1,6 +1,6 @@
 import { proxyOrderPutAction } from "@/app/api/restaurant/_utils/proxyOrderAction";
 
-const ALLOWED = new Set(["accept", "preparing", "packing", "ready", "reject"]);
+const ALLOWED = new Set(["accept", "preparing", "packing", "ready", "release", "reject"]);
 
 async function PUT(request, { params }) {
   const { orderId, action } = await params;
