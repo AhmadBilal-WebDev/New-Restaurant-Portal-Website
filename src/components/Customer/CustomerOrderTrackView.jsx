@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BadgeCheck,
@@ -11,12 +12,24 @@ import {
   Headphones,
   MapPin,
   MessageCircle,
+  Navigation,
   PackageCheck,
   Phone,
   RefreshCw,
   Star,
   Store
 } from 'lucide-react';
+import { DeliveryTrackingMap } from '@/components/DeliveryTrackingMap';
+import {
+  formatEtaLabel,
+  getUserOrderTracking,
+  normalizeTracking
+} from '@/shared/lib/deliveryTrackingApi';
+import {
+  connectDeliveryTrackingSocket,
+  subscribeOrderTracking
+} from '@/shared/lib/deliveryTrackingSocket';
+import { getPublicFrontendDomainUrl } from '@/shared/lib/catalogApi';
 
 const DELIVERY_STEPS = [
   { key: 'placed', label: 'Order Placed', icon: ClipboardList },
@@ -139,6 +152,33 @@ function itemLineTotal(item) {
   return (Number(item?.price) || 0) * (Number(item?.quantity) || 1);
 }
 
+function seedTrackingFromOrder(order) {
+  if (!order) return null;
+  return normalizeTracking({
+    active: ['out_for_delivery', 'on_the_way', 'on_delivery'].includes(
+      String(order.status || '').toLowerCase()
+    ),
+    status: order.status,
+    orderId: order.orderId || order.id,
+    orderNumber: order.orderNumber,
+    assignedRiderId: order.assignedRiderId,
+    assignedRiderName: order.assignedRiderName,
+    destination: {
+      latitude: order.latitude,
+      longitude: order.longitude,
+      address: order.deliveryAddress || order.customerAddress || order.selectedArea,
+      selectedArea: order.selectedArea
+    },
+    pickup: {
+      latitude: order.pickupLatitude,
+      longitude: order.pickupLongitude,
+      label: order.branchName || 'Restaurant'
+    },
+    riderLocation: order.riderLocation,
+    route: order.deliveryRoute
+  });
+}
+
 function CustomerOrderTrackView({
   order,
   rider,
@@ -150,6 +190,101 @@ function CustomerOrderTrackView({
   onReorder,
   onContactSupport
 }) {
+  const [tracking, setTracking] = useState(null);
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [socketLive, setSocketLive] = useState(false);
+
+  const orderId = order?.orderId || order?.id || '';
+  const orderStatus = String(order?.status || '').toLowerCase();
+  const trackingEligible =
+    !isPickupMode(order) &&
+    ['delivery_assigned', 'rider_assigned', 'out_for_delivery', 'on_the_way', 'on_delivery'].includes(
+      orderStatus
+    );
+
+  useEffect(() => {
+    if (!order) return;
+    setTracking(seedTrackingFromOrder(order));
+  }, [order]);
+
+  useEffect(() => {
+    if (!orderId || !trackingEligible) return undefined;
+
+    let cancelled = false;
+    let disconnectSocket = null;
+    let unsubscribe = null;
+
+    const load = async () => {
+      setTrackingLoading(true);
+      const result = await getUserOrderTracking({
+        orderId,
+        frontendDomainUrl: getPublicFrontendDomainUrl()
+      });
+      if (cancelled) return;
+      setTrackingLoading(false);
+      if (result.ok && result.tracking) {
+        setTracking(result.tracking);
+      }
+
+      const connection = await connectDeliveryTrackingSocket({
+        role: 'customer',
+        frontendDomainUrl: getPublicFrontendDomainUrl(),
+        onConnectionChange: (state) => {
+          if (!cancelled) setSocketLive(Boolean(state?.connected));
+        }
+      });
+      if (cancelled) {
+        connection?.disconnect();
+        return;
+      }
+      if (!connection) return;
+
+      disconnectSocket = () => connection.disconnect();
+      unsubscribe = subscribeOrderTracking(connection, {
+        orderId,
+        socketHints: result.tracking?.socket,
+        onUpdate: (next) => {
+          if (!cancelled) setTracking(next);
+        },
+        onEnded: (detail) => {
+          if (cancelled) return;
+          if (detail?.tracking) setTracking({ ...detail.tracking, active: false });
+          else setTracking((prev) => (prev ? { ...prev, active: false } : prev));
+          setSocketLive(false);
+        }
+      });
+    };
+
+    void load();
+
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void getUserOrderTracking({
+        orderId,
+        frontendDomainUrl: getPublicFrontendDomainUrl()
+      }).then((result) => {
+        if (!cancelled && result.ok && result.tracking) setTracking(result.tracking);
+      });
+    }, 30000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollId);
+      try {
+        unsubscribe?.();
+      } catch {
+        // ignore
+      }
+      try {
+        disconnectSocket?.();
+      } catch {
+        // ignore
+      }
+    };
+  }, [orderId, trackingEligible]);
+
+  const liveEta = useMemo(() => formatEtaLabel(tracking), [tracking]);
+
   if (!order) return null;
 
   const pickup = isPickupMode(order);
@@ -157,6 +292,7 @@ function CustomerOrderTrackView({
   const currentIdx = stepIndexForStatus(order.status, TRACK_STEPS);
   const timeline = buildTimeline(order, currentIdx);
   const etaMins =
+    tracking?.route?.etaMinutes ||
     order.prepareStartsInMinutes ||
     order.estimatedMinutes ||
     order.etaMinutes ||
@@ -173,12 +309,16 @@ function CustomerOrderTrackView({
   const deliveryFee = order.deliveryFee || 0;
   const total = order.total || order.grandTotal || subtotal + deliveryFee;
   const riderName =
-    order.assignedRiderName || rider?.name || 'Rider will be assigned soon';
+    tracking?.assignedRiderName ||
+    order.assignedRiderName ||
+    rider?.name ||
+    'Rider will be assigned soon';
   const riderPhone = order.assignedRiderPhone || rider?.phone || '';
   const riderImage = order.assignedRiderImage || rider?.image || rider?.photo || '';
   const isLive = !['delivered', 'completed', 'cancelled'].includes(
     String(order.status || '').toLowerCase()
   );
+  const showLiveMap = !pickup && trackingEligible;
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -202,7 +342,16 @@ function CustomerOrderTrackView({
         </div>
         <div className="inline-flex items-center gap-2 self-start rounded-full border border-[#FFE0C2] bg-[#FFF4E8] px-3.5 py-2 text-xs font-extrabold text-[#E86A17]">
           <span className="h-2 w-2 rounded-full bg-[#E86A17]" />
-          {pickup ? `Pickup ready in ~${etaMins} min` : `Estimated Delivery: ${etaMins} min`}
+          {pickup
+            ? `Pickup ready in ~${etaMins} min`
+            : liveEta
+              ? `ETA ${liveEta}`
+              : `Estimated Delivery: ${etaMins} min`}
+          {socketLive ? (
+            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+              Live
+            </span>
+          ) : null}
         </div>
       </div>
 
@@ -287,68 +436,48 @@ function CustomerOrderTrackView({
       <div className="grid gap-4 xl:grid-cols-12">
         {/* Left column */}
         <div className="space-y-4 xl:col-span-8">
-          {/* Map illustration */}
-          <div className="relative overflow-hidden rounded-2xl border border-[#E8E8E8] bg-[#EEF3F0] shadow-sm">
-            <div className="absolute inset-0 opacity-40">
-              <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_30%,#d7e6dc,transparent_45%),radial-gradient(circle_at_80%_70%,#dce8f2,transparent_40%)]" />
-              <div
-                className="absolute inset-0 opacity-30"
-                style={{
-                  backgroundImage:
-                    'linear-gradient(#c9d5ce 1px, transparent 1px), linear-gradient(90deg, #c9d5ce 1px, transparent 1px)',
-                  backgroundSize: '28px 28px'
-                }}
-              />
-            </div>
-
-            <div className="relative h-[240px] sm:h-[280px] p-4 sm:p-6">
-              <div className="absolute left-[12%] top-[28%] flex flex-col items-center gap-1">
-                <div className="rounded-full bg-[#E51B23] p-2.5 text-white shadow-lg shadow-[#E51B23]/30">
-                  <Store className="h-4 w-4" />
+          {showLiveMap ? (
+            <div className="space-y-2">
+              {trackingLoading && !tracking?.riderLocation ? (
+                <div className="flex h-[240px] items-center justify-center rounded-2xl border border-[#E8E8E8] bg-[#EEF3F0] text-sm font-semibold text-[#777]">
+                  <RefreshCw className="mr-2 h-4 w-4 animate-spin text-[#E51B23]" />
+                  Connecting live map…
                 </div>
-                <span className="rounded-md bg-white px-2 py-0.5 text-[10px] font-bold text-[#191919] shadow">
-                  Restaurant
-                </span>
-              </div>
-
-              <svg
-                className="pointer-events-none absolute inset-0 h-full w-full"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-              >
-                <path
-                  d="M18 35 C 35 20, 55 55, 78 68"
-                  fill="none"
-                  stroke="#F47B20"
-                  strokeWidth="1.2"
-                  strokeDasharray="2.5 2"
-                  opacity="0.9"
+              ) : (
+                <DeliveryTrackingMap
+                  tracking={tracking}
+                  height={280}
+                  followRider
+                  className="shadow-sm"
                 />
-              </svg>
-
-              <div className="absolute left-[48%] top-[42%] -translate-x-1/2">
-                <div className="flex flex-col items-center gap-1">
-                  <div className="rounded-full bg-[#F47B20] p-2 text-white shadow-lg animate-pulse">
-                    <Bike className="h-4 w-4" />
-                  </div>
-                  <span className="rounded-full bg-white/95 px-2.5 py-1 text-[10px] font-extrabold text-[#E86A17] shadow">
-                    {pickup
-                      ? `Almost ready ≈ ${Math.max(5, Math.round(etaMins / 2))} min`
-                      : `Rider on the way ≈ ${Math.max(8, Math.round(etaMins / 3))} min`}
-                  </span>
-                </div>
-              </div>
-
-              <div className="absolute right-[14%] bottom-[22%] flex flex-col items-center gap-1">
-                <div className="rounded-full bg-[#2563EB] p-2.5 text-white shadow-lg">
-                  <MapPin className="h-4 w-4" />
-                </div>
-                <span className="rounded-md bg-white px-2 py-0.5 text-[10px] font-bold text-[#191919] shadow">
-                  {pickup ? 'Pickup Counter' : 'Your Location'}
-                </span>
+              )}
+              {tracking?.navigation?.googleMaps ? (
+                <a
+                  href={tracking.navigation.googleMaps}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#E86A17] hover:text-[#E51B23]"
+                >
+                  <Navigation className="h-3.5 w-3.5" />
+                  Open navigation
+                </a>
+              ) : null}
+            </div>
+          ) : (
+            <div className="relative overflow-hidden rounded-2xl border border-[#E8E8E8] bg-[#EEF3F0] shadow-sm">
+              <div className="relative flex h-[200px] flex-col items-center justify-center gap-2 p-6 text-center">
+                <Store className="h-8 w-8 text-[#E51B23]" />
+                <p className="text-sm font-bold text-[#191919]">
+                  {pickup ? 'Pickup order' : 'Delivery map unlocks when rider is assigned'}
+                </p>
+                <p className="max-w-sm text-xs text-[#777]">
+                  {pickup
+                    ? 'Collect your order at the restaurant when status is ready.'
+                    : 'Live OSM tracking starts after your rider accepts the delivery.'}
+                </p>
               </div>
             </div>
-          </div>
+          )}
 
           <div className="grid gap-3 md:grid-cols-3">
             {/* Timeline */}
@@ -404,7 +533,11 @@ function CustomerOrderTrackView({
                 <div className="min-w-0">
                   <p className="truncate text-sm font-bold text-[#191919]">{riderName}</p>
                   <p className="text-[11px] text-emerald-600 font-semibold">
-                    {rider || order.assignedRiderId ? 'Online' : 'Assigning…'}
+                    {tracking?.active || socketLive
+                      ? 'Live on map'
+                      : rider || order.assignedRiderId
+                        ? 'Assigned'
+                        : 'Assigning…'}
                   </p>
                   {(rider?.rating || order.riderRating) && (
                     <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-bold text-[#555]">

@@ -226,6 +226,13 @@ function mapOrder(row) {
     assignedRiderPhone: textValue(item, ["assignedRiderPhone", "riderPhone"]),
     assignedRiderImage: textValue(item, ["assignedRiderImage", "riderImage"]),
     estimatedMinutes: numberValue(item, ["estimatedMinutes", "etaMinutes", "eta"], 0) || 35,
+    latitude: textValue(item, ["latitude"]) || "",
+    longitude: textValue(item, ["longitude"]) || "",
+    pickupLatitude: textValue(item, ["pickupLatitude"]) || "",
+    pickupLongitude: textValue(item, ["pickupLongitude"]) || "",
+    trackingActive: item.trackingActive === true,
+    riderLocation: asRecord(item.riderLocation) || null,
+    deliveryRoute: asRecord(item.deliveryRoute) || null,
     statusHistory,
     items,
     raw: item

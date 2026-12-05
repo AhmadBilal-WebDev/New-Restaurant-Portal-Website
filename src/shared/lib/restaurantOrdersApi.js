@@ -368,6 +368,13 @@ function mapOwnerOrder(row, index = 0) {
     deliveredAt: textValue(item, ["deliveredAt"]) || null,
     rejectReason: textValue(item, ["rejectReason"]) || "",
     nextStep: textValue(item, ["nextStep"]) || "",
+    pickupLatitude: textValue(item, ["pickupLatitude"]) || "",
+    pickupLongitude: textValue(item, ["pickupLongitude"]) || "",
+    trackingActive: item.trackingActive === true,
+    riderLocation: asRecord(item.riderLocation) || null,
+    deliveryRoute: asRecord(item.deliveryRoute) || null,
+    trackingStartedAt: textValue(item, ["trackingStartedAt"]) || null,
+    trackingEndedAt: textValue(item, ["trackingEndedAt"]) || null,
     raw: item
   };
 }
@@ -482,6 +489,7 @@ async function putOrderAction(orderId, actionPath, body, frontendDomainUrl) {
       data: null,
       message: "Order id is required.",
       order: null,
+      tracking: null,
       nextStep: "",
       nextApi: ""
     };
@@ -527,6 +535,7 @@ async function putOrderAction(orderId, actionPath, body, frontendDomainUrl) {
       data,
       message: apiMessage(data, response.ok ? "Order updated." : `Failed: ${path}`),
       order,
+      tracking: asRecord(record.tracking) || null,
       nextStep: textValue(record, ["nextStep"]) || "",
       nextApi: textValue(record, ["nextApi"]) || "",
       chefAvailable:
@@ -541,6 +550,7 @@ async function putOrderAction(orderId, actionPath, body, frontendDomainUrl) {
       data: null,
       message: error instanceof Error ? error.message : "Network error",
       order: null,
+      tracking: null,
       nextStep: "",
       nextApi: ""
     };
@@ -916,10 +926,26 @@ async function assignOrderDelivery({
 
 async function acceptOrderDelivery({
   orderId,
-  note = "Rider accepted — out for delivery",
+  note = "Accepted for delivery",
+  latitude,
+  longitude,
+  heading,
+  speed,
+  accuracy,
   frontendDomainUrl = getFrontendDomainUrl()
 } = {}) {
-  return putOrderAction(orderId, "delivery/accept", { note }, frontendDomainUrl);
+  const body = { note: note || "Accepted for delivery" };
+  const lat = Number(latitude);
+  const lng = Number(longitude);
+  if (Number.isFinite(lat)) body.latitude = lat;
+  if (Number.isFinite(lng)) body.longitude = lng;
+  const h = Number(heading);
+  const s = Number(speed);
+  const a = Number(accuracy);
+  if (Number.isFinite(h)) body.heading = h;
+  if (Number.isFinite(s)) body.speed = s;
+  if (Number.isFinite(a)) body.accuracy = a;
+  return putOrderAction(orderId, "delivery/accept", body, frontendDomainUrl);
 }
 
 async function rejectOrderDelivery({
