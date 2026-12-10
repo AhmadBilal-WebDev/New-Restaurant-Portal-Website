@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { oncePerKey } from '@/shared/lib/oncePerKey';
 import { expireOwnerSession, getOwnerSession, isOwnerSessionExpired } from '@/shared/lib/ownerSession';
 import { getOwnerBranches } from '@/shared/lib/branchesApi';
 import { extractCurrencyFromProfile } from '@/shared/lib/currencySymbols';
@@ -757,12 +758,18 @@ const RestaurantProvider = ({ children }) => {
   useEffect(() => {
     if (!isAdminAuthReady || !isAdminLoggedIn) return;
     let cancelled = false;
+    const branchesSignature = (list) =>
+      (Array.isArray(list) ? list : [])
+        .map((b) => `${b?.id || ""}:${b?.name || ""}:${b?.isActive !== false ? 1 : 0}`)
+        .join("|");
     async function syncFromBackend() {
       const domain = typeof window !== "undefined" ? window.location.origin : "";
-      const [branchesResult, profileResult] = await Promise.all([
-        getOwnerBranches(domain),
-        getOwnerProfile()
-      ]);
+      // One network pair per page load — shared across Strict Mode remounts.
+      const [branchesResult, profileResult] = await oncePerKey(
+        `owner-bootstrap:${domain}`,
+        () =>
+          Promise.all([getOwnerBranches(domain), getOwnerProfile()])
+      );
       if (cancelled) return;
       if (branchesResult.ok) {
         const nextBranches = branchesResult.branches;
@@ -770,7 +777,13 @@ const RestaurantProvider = ({ children }) => {
         const liveIds = live.map((b) => b.id);
         const idMap = buildBranchIdRemap(nextBranches);
         const branchNameById = Object.fromEntries(nextBranches.map((b) => [b.id, b.name]));
-        setBranches(nextBranches);
+        // Avoid re-render storms: only replace branches when data actually changed.
+        setBranches((prev) => {
+          if (branchesSignature(prev) === branchesSignature(nextBranches)) {
+            return prev;
+          }
+          return nextBranches;
+        });
         try {
           localStorage.setItem("ros_branches", JSON.stringify(nextBranches));
           if (liveIds.length === 0) {
@@ -912,15 +925,24 @@ const RestaurantProvider = ({ children }) => {
       if (profileResult.ok && profileResult.data) {
         const currency = extractCurrencyFromProfile(profileResult.data);
         if (currency) {
-          setConfig((prev) => ({
-            ...prev,
-            currency: {
-              ...prev.currency,
-              code: currency.code,
-              symbol: currency.symbol,
-              position: currency.position
+          setConfig((prev) => {
+            if (
+              prev?.currency?.code === currency.code &&
+              prev?.currency?.symbol === currency.symbol &&
+              prev?.currency?.position === currency.position
+            ) {
+              return prev;
             }
-          }));
+            return {
+              ...prev,
+              currency: {
+                ...prev.currency,
+                code: currency.code,
+                symbol: currency.symbol,
+                position: currency.position
+              }
+            };
+          });
           try {
             localStorage.setItem(
               "ros_superadmin_currency",
@@ -935,18 +957,10 @@ const RestaurantProvider = ({ children }) => {
         }
       }
     }
+    // One-shot on auth ready / page load only (no focus/interval spam).
     void syncFromBackend();
-    const onFocus = () => {
-      void syncFromBackend();
-    };
-    const pollId = window.setInterval(() => {
-      void syncFromBackend();
-    }, 45e3);
-    window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
-      window.clearInterval(pollId);
-      window.removeEventListener("focus", onFocus);
     };
   }, [isAdminAuthReady, isAdminLoggedIn]);
   useEffect(() => {

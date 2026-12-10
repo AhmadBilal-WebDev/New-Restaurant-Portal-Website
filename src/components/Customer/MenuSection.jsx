@@ -33,41 +33,18 @@ const MenuSection = ({
       });
     }
   };
-  const filteredAndSortedProducts = useMemo(() => {
-    let result = catalogReady ? [...products] : [];
-    if (selectedCategory !== "all") {
-      result = result.filter((p) => p.category === selectedCategory);
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      result = result.filter((p) => {
-        const tagMatch = (p.tags || []).some((t) => {
-          const key = typeof t === "string" ? t : t?.key || t?.label || "";
-          return String(key).toLowerCase().includes(q);
-        });
-        const displayTagMatch = (p.displayTags || []).some((t) =>
-          `${t.label || ""} ${t.key || ""}`.toLowerCase().includes(q)
-        );
-        return (
-          (p.name || "").toLowerCase().includes(q) ||
-          (p.description || "").toLowerCase().includes(q) ||
-          (p.categoryName || "").toLowerCase().includes(q) ||
-          (p.category || "").toLowerCase().includes(q) ||
-          tagMatch ||
-          displayTagMatch
-        );
-      });
-    }
-    const getNumericPrice = (p) => {
-      if (typeof p.price === "number") return p.price;
-      const parsed = parseFloat(String(p.price).replace(/[^0-9.]/g, ""));
-      return isNaN(parsed) ? 0 : parsed;
-    };
-    const getNumericRating = (p) => {
-      if (typeof p.rating === "number") return p.rating;
-      const parsed = parseFloat(String(p.rating));
-      return isNaN(parsed) ? 0 : parsed;
-    };
+  const getNumericPrice = (p) => {
+    if (typeof p.price === "number") return p.price;
+    const parsed = parseFloat(String(p.price).replace(/[^0-9.]/g, ""));
+    return isNaN(parsed) ? 0 : parsed;
+  };
+  const getNumericRating = (p) => {
+    if (typeof p.rating === "number") return p.rating;
+    const parsed = parseFloat(String(p.rating));
+    return isNaN(parsed) ? 0 : parsed;
+  };
+  const sortProducts = (list) => {
+    const result = [...list];
     if (sortBy === "price-asc") {
       result.sort((a, b) => getNumericPrice(a) - getNumericPrice(b));
     } else if (sortBy === "price-desc") {
@@ -85,12 +62,100 @@ const MenuSection = ({
       });
     }
     return result;
+  };
+  const matchesSearch = (p, q) => {
+    if (!q) return true;
+    const tagMatch = (p.tags || []).some((t) => {
+      const key = typeof t === "string" ? t : t?.key || t?.label || "";
+      return String(key).toLowerCase().includes(q);
+    });
+    const displayTagMatch = (p.displayTags || []).some((t) =>
+      `${t.label || ""} ${t.key || ""}`.toLowerCase().includes(q)
+    );
+    return (
+      (p.name || "").toLowerCase().includes(q) ||
+      (p.description || "").toLowerCase().includes(q) ||
+      (p.categoryName || "").toLowerCase().includes(q) ||
+      (p.category || "").toLowerCase().includes(q) ||
+      tagMatch ||
+      displayTagMatch
+    );
+  };
+
+  const filteredAndSortedProducts = useMemo(() => {
+    let result = catalogReady ? [...products] : [];
+    if (selectedCategory !== "all") {
+      result = result.filter((p) => p.category === selectedCategory);
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) result = result.filter((p) => matchesSearch(p, q));
+    return sortProducts(result);
   }, [catalogReady, products, selectedCategory, searchQuery, sortBy]);
+
+  const categorySections = useMemo(() => {
+    if (!catalogReady) return [];
+    const q = searchQuery.trim().toLowerCase();
+    const ordered = [...activeCategories].sort((a, b) => {
+      const ao = Number(a.displayOrder ?? a.order ?? a.sort ?? 0);
+      const bo = Number(b.displayOrder ?? b.order ?? b.sort ?? 0);
+      if (ao !== bo) return ao - bo;
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+    const source =
+      selectedCategory === "all"
+        ? ordered
+        : ordered.filter((c) => c.id === selectedCategory);
+
+    return source
+      .map((category) => {
+        let items = products.filter((p) => p.category === category.id);
+        if (q) items = items.filter((p) => matchesSearch(p, q));
+        items = sortProducts(items);
+        return { category, products: items };
+      })
+      .filter((section) => (q ? section.products.length > 0 : true));
+  }, [
+    catalogReady,
+    products,
+    activeCategories,
+    selectedCategory,
+    searchQuery,
+    sortBy
+  ]);
+
+  const useSectionLayout = !searchQuery.trim();
   const activeCategoryObj = activeCategories.find((c) => c.id === selectedCategory);
-  return <section
-    id="menu-section"
-    className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 scroll-mt-20"
-  >
+
+  const handleSelectCategory = (categoryId) => {
+    onSelectCategory(categoryId);
+    if (categoryId !== "all") {
+      requestAnimationFrame(() => {
+        document
+          .getElementById(`menu-category-${categoryId}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+  };
+
+  const renderProductGrid = (list) => (
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 md:gap-5 lg:grid-cols-4">
+      {list.map((product) => (
+        <ProductCard
+          key={product.id}
+          product={product}
+          onSelect={onSelectProduct}
+          onQuickAdd={onQuickAdd}
+          isFavorite={favorites.includes(product.id)}
+          onToggleFavorite={onToggleFavorite}
+        />
+      ))}
+    </div>
+  );
+  return (
+    <section
+      id="menu-section"
+      className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 scroll-mt-20"
+    >
       {
     /* ========================================================
         EXPLORE THE MENU SECTION HEADER (Matches Screenshot)
@@ -218,7 +283,7 @@ const MenuSection = ({
   }
           <button
     type="button"
-    onClick={() => onSelectCategory("all")}
+    onClick={() => handleSelectCategory("all")}
     className={`flex-shrink-0 group flex flex-col items-center p-3 rounded-2xl transition-all duration-200 focus:outline-none cursor-pointer ${selectedCategory === "all" ? "bg-white shadow-soft-card border-2 border-[#E51B23] -translate-y-1" : "bg-white/80 hover:bg-white border border-[#E9E2D8] hover:-translate-y-0.5 hover:shadow-sm"}`}
     style={{ minWidth: "105px" }}
   >
@@ -249,7 +314,7 @@ const MenuSection = ({
     return <button
       key={category.id}
       type="button"
-      onClick={() => onSelectCategory(category.id)}
+      onClick={() => handleSelectCategory(category.id)}
       className={`flex-shrink-0 group flex flex-col items-center p-3 rounded-2xl transition-all duration-200 focus:outline-none cursor-pointer ${isActive ? "bg-white shadow-soft-card border-2 border-[#E51B23] -translate-y-1" : "bg-white/80 hover:bg-white border border-[#E9E2D8] hover:-translate-y-0.5 hover:shadow-sm"}`}
       style={{ minWidth: "105px" }}
     >
@@ -290,88 +355,221 @@ const MenuSection = ({
         </div>
       </div>
 
-      {
-    /* ========================================================
-        3. SHOWING X DELICIOUS ITEMS & PRODUCT GRID (Below Categories)
-    ======================================================== */
-  }
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-6 px-1">
-        <div className="text-sm sm:text-base font-bold text-[#191919]">
-          Showing <span className="text-[#E51B23] font-black">{filteredAndSortedProducts.length}</span> delicious item{filteredAndSortedProducts.length === 1 ? "" : "s"}
-          {selectedCategory !== "all" && activeCategoryObj && <span className="text-[#777777] font-semibold ml-2 inline-flex items-center gap-1.5 bg-white border border-[#E9E2D8] px-3 py-0.5 rounded-full text-xs shadow-2xs">
-              <span>Category: <strong>{activeCategoryObj.name}</strong></span>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 px-1">
+        <div className="text-sm font-bold text-[#191919] sm:text-base">
+          Showing{" "}
+          <span className="font-black text-[#E51B23]">{filteredAndSortedProducts.length}</span>{" "}
+          delicious item{filteredAndSortedProducts.length === 1 ? "" : "s"}
+          {selectedCategory !== "all" && activeCategoryObj ? (
+            <span className="ml-2 inline-flex items-center gap-1.5 rounded-full border border-[#E9E2D8] bg-white px-3 py-0.5 text-xs font-semibold text-[#777777] shadow-2xs">
+              <span>
+                Category: <strong>{activeCategoryObj.name}</strong>
+              </span>
               <button
-    type="button"
-    onClick={() => onSelectCategory("all")}
-    className="hover:text-[#E51B23] ml-0.5 font-black text-sm leading-none"
-    title="Clear category filter"
-  >
+                type="button"
+                onClick={() => handleSelectCategory("all")}
+                className="ml-0.5 text-sm font-black leading-none hover:text-[#E51B23]"
+                title="Clear category filter"
+              >
                 ×
               </button>
-            </span>}
-          {searchQuery && <span className="text-[#777777] font-semibold ml-2 inline-flex items-center gap-1.5 bg-white border border-[#E9E2D8] px-3 py-0.5 rounded-full text-xs shadow-2xs">
-              <span>Search: <strong>"{searchQuery}"</strong></span>
+            </span>
+          ) : null}
+          {searchQuery ? (
+            <span className="ml-2 inline-flex items-center gap-1.5 rounded-full border border-[#E9E2D8] bg-white px-3 py-0.5 text-xs font-semibold text-[#777777] shadow-2xs">
+              <span>
+                Search: <strong>&quot;{searchQuery}&quot;</strong>
+              </span>
               <button
-    type="button"
-    onClick={() => onSearchChange("")}
-    className="hover:text-[#E51B23] ml-0.5 font-black text-sm leading-none"
-    title="Clear search"
-  >
+                type="button"
+                onClick={() => onSearchChange("")}
+                className="ml-0.5 text-sm font-black leading-none hover:text-[#E51B23]"
+                title="Clear search"
+              >
                 ×
               </button>
-            </span>}
+            </span>
+          ) : null}
         </div>
 
-        {(selectedCategory !== "all" || searchQuery) && <button
-    type="button"
-    onClick={() => {
-      onSelectCategory("all");
-      onSearchChange("");
-    }}
-    className="text-xs sm:text-sm font-bold text-[#E51B23] hover:underline flex items-center gap-1.5 cursor-pointer"
-  >
-            <RefreshCw className="w-3.5 h-3.5" />
+        {(selectedCategory !== "all" || searchQuery) && (
+          <button
+            type="button"
+            onClick={() => {
+              handleSelectCategory("all");
+              onSearchChange("");
+            }}
+            className="flex cursor-pointer items-center gap-1.5 text-xs font-bold text-[#E51B23] hover:underline sm:text-sm"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
             <span>Reset Filters</span>
-          </button>}
+          </button>
+        )}
       </div>
 
-      {
-    /* Product Cards Grid */
-  }
-      {filteredAndSortedProducts.length > 0 ? <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-          {filteredAndSortedProducts.map((product) => <ProductCard
-    key={product.id}
-    product={product}
-    onSelect={onSelectProduct}
-    onQuickAdd={onQuickAdd}
-    isFavorite={favorites.includes(product.id)}
-    onToggleFavorite={onToggleFavorite}
-  />)}
-        </div> : (
-    /* Empty State */
-    <div className="bg-white rounded-3xl p-12 text-center border border-[#EEE7DC] shadow-soft-card max-w-lg mx-auto">
-          <div className="w-16 h-16 rounded-full bg-[#FFF9EF] border border-[#E9E2D8] flex items-center justify-center text-[#E51B23] mx-auto mb-4">
-            <Utensils className="w-8 h-8" />
+      {!catalogReady ? (
+        <div className="mx-auto max-w-lg rounded-3xl border border-[#EEE7DC] bg-white p-12 text-center shadow-soft-card">
+          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full border border-[#E9E2D8] bg-[#FFF9EF] text-[#E51B23]">
+            <Utensils className="h-8 w-8" />
           </div>
-          <h3 className="text-xl font-black text-[#191919] mb-2 font-['Outfit']">
-            {!catalogReady ? "Loading menu..." : products.length === 0 ? "Products not found." : "No matching items found"}
-          </h3>
-          <p className="text-sm text-[#777777] mb-6">
-            {!catalogReady ? "Please wait while the menu is prepared." : products.length === 0 ? "There are no available products to display right now." : "We couldn't find any items matching your filter or search query. Try resetting filters to explore our full menu."}
-          </p>
-          {catalogReady && products.length > 0 && <button
-      type="button"
-      onClick={() => {
-        onSelectCategory("all");
-        onSearchChange("");
-      }}
-      className="bg-[#E51B23] hover:bg-[#B90F16] text-white font-bold text-sm px-6 py-3 rounded-full transition-colors cursor-pointer"
-    >
-            Show All Menu Items
-          </button>}
+          <h3 className="mb-2 font-['Outfit'] text-xl font-black text-[#191919]">Loading menu...</h3>
+          <p className="text-sm text-[#777777]">Please wait while the menu is prepared.</p>
         </div>
-  )}
-    </section>;
+      ) : useSectionLayout ? (
+        categorySections.length > 0 ? (
+          <div className="space-y-10 sm:space-y-14">
+            {categorySections.map(({ category, products: categoryProducts }, index) => {
+              const imageLeft = index % 2 === 0;
+              const tagSource =
+                (Array.isArray(category.tagDetails) && category.tagDetails.length
+                  ? category.tagDetails
+                  : null) ||
+                (Array.isArray(category.displayTags) && category.displayTags.length
+                  ? category.displayTags
+                  : null) ||
+                category.tags ||
+                [];
+              const tagPreview = tagSource.slice(0, 3).map((tag) =>
+                typeof tag === "string"
+                  ? { key: tag, label: categoryTagLabel(tag), emoji: "" }
+                  : {
+                      key: tag.key || tag.label,
+                      label: tag.label || categoryTagLabel(tag.key),
+                      emoji: tag.emoji || ""
+                    }
+              );
+              return (
+                <section
+                  key={category.id}
+                  id={`menu-category-${category.id}`}
+                  className="scroll-mt-28"
+                >
+                  <div className="mb-5 overflow-hidden rounded-2xl border border-[#EEE7DC] bg-white shadow-soft-card sm:mb-6 sm:rounded-3xl">
+                    <div className="grid grid-cols-1 md:grid-cols-2">
+                      <div
+                        className={`relative aspect-[16/10] bg-[#FFF4ED] md:aspect-auto md:min-h-[260px] lg:min-h-[300px] ${
+                          imageLeft ? "md:order-1" : "md:order-2"
+                        }`}
+                      >
+                        {category.image ? (
+                          <img
+                            src={category.image}
+                            alt={category.name}
+                            referrerPolicy="no-referrer"
+                            className="absolute inset-0 h-full w-full object-cover"
+                            onError={(event) => {
+                              if (!event.currentTarget.src.endsWith(heroMealImg.src)) {
+                                event.currentTarget.src = heroMealImg.src;
+                              }
+                            }}
+                          />
+                        ) : (
+                          <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#FF5A1F] to-[#E51B23]">
+                            <Utensils className="h-12 w-12 text-white/90 sm:h-14 sm:w-14" />
+                          </div>
+                        )}
+                      </div>
+
+                      <div
+                        className={`flex flex-col justify-center gap-3 p-5 sm:gap-4 sm:p-6 lg:p-8 ${
+                          imageLeft ? "md:order-2" : "md:order-1"
+                        }`}
+                      >
+                        <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#FF5A1F] sm:text-xs">
+                          Category
+                        </p>
+                        <h3 className="font-['Outfit'] text-2xl font-black uppercase tracking-wide text-[#191919] sm:text-3xl lg:text-4xl">
+                          {category.name}
+                        </h3>
+                        <p className="max-w-md text-sm leading-relaxed text-[#777777] break-words [overflow-wrap:anywhere] sm:text-[15px]">
+                          {category.description?.trim() ||
+                            `Explore our ${category.name} selection.`}
+                        </p>
+
+                        {tagPreview.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {tagPreview.map((tag) => (
+                              <span
+                                key={tag.key || tag.label}
+                                className="inline-flex items-center gap-1 rounded-full border border-[#FF5A1F]/20 bg-[#FFF4ED] px-2.5 py-1 text-[10px] font-bold text-[#C94312]"
+                              >
+                                {tag.emoji ? <span>{tag.emoji}</span> : null}
+                                <span>{tag.label || tag.key}</span>
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <span className="inline-flex items-center rounded-full bg-[#FF5A1F] px-3 py-1.5 text-[11px] font-black text-white">
+                            {categoryProducts.length} item
+                            {categoryProducts.length === 1 ? "" : "s"}
+                          </span>
+                          {category.isFeatured ? (
+                            <span className="inline-flex items-center rounded-full bg-amber-100 px-3 py-1.5 text-[11px] font-black text-amber-700">
+                              Featured
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {categoryProducts.length > 0 ? (
+                    renderProductGrid(categoryProducts)
+                  ) : (
+                    <div className="rounded-2xl border border-dashed border-[#E9E2D8] bg-white/80 px-4 py-8 text-center sm:py-10">
+                      <p className="text-sm font-semibold text-[#777777]">
+                        No products in this category yet.
+                      </p>
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="mx-auto max-w-lg rounded-3xl border border-[#EEE7DC] bg-white p-12 text-center shadow-soft-card">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full border border-[#E9E2D8] bg-[#FFF9EF] text-[#E51B23]">
+              <Utensils className="h-8 w-8" />
+            </div>
+            <h3 className="mb-2 font-['Outfit'] text-xl font-black text-[#191919]">
+              {products.length === 0 ? "Products not found." : "No matching items found"}
+            </h3>
+            <p className="mb-6 text-sm text-[#777777]">
+              {products.length === 0
+                ? "There are no available products to display right now."
+                : "We couldn't find items for this category."}
+            </p>
+          </div>
+        )
+      ) : filteredAndSortedProducts.length > 0 ? (
+        renderProductGrid(filteredAndSortedProducts)
+      ) : (
+        <div className="mx-auto max-w-lg rounded-3xl border border-[#EEE7DC] bg-white p-12 text-center shadow-soft-card">
+          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full border border-[#E9E2D8] bg-[#FFF9EF] text-[#E51B23]">
+            <Utensils className="h-8 w-8" />
+          </div>
+          <h3 className="mb-2 font-['Outfit'] text-xl font-black text-[#191919]">
+            No matching items found
+          </h3>
+          <p className="mb-6 text-sm text-[#777777]">
+            We couldn't find any items matching your search. Try resetting filters.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              handleSelectCategory("all");
+              onSearchChange("");
+            }}
+            className="cursor-pointer rounded-full bg-[#E51B23] px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-[#B90F16]"
+          >
+            Show All Menu Items
+          </button>
+        </div>
+      )}
+    </section>
+  );
 };
 export {
   MenuSection

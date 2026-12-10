@@ -248,37 +248,27 @@ const CustomerSite = ({ onOpenAdmin }) => {
     branches.find((b) => b.id === branchSelection.branchId) ||
     (locationConfirmed ? branches[0] : null);
 
-  const catalogBranchCandidates = useMemo(() => {
-    if (!locationConfirmed) return [];
-    const confirmed =
-      branches.find((b) => b.id === branchSelection.branchId) || null;
-    const values = [
-      branchSelection.branchName,
-      confirmed?.name,
-      confirmed?.city,
-      confirmed?.shortName,
-      confirmed?.branchCode,
-      branchSelection.selectedArea
-    ];
-    const unique = [];
-    for (const value of values) {
-      const trimmed = typeof value === "string" ? value.trim() : "";
-      if (!trimmed) continue;
-      if (!unique.some((entry) => entry.toLowerCase() === trimmed.toLowerCase())) {
-        unique.push(trimmed);
-      }
-    }
-    return unique;
+  const catalogBranchName = useMemo(() => {
+    if (!locationConfirmed) return "";
+    return (
+      String(branchSelection.branchName || "").trim() ||
+      String(branchSelection.selectedArea || "").trim() ||
+      ""
+    );
   }, [
     locationConfirmed,
-    branchSelection.branchId,
     branchSelection.branchName,
-    branchSelection.selectedArea,
-    branches
+    branchSelection.selectedArea
   ]);
 
+  const catalogFetchKey = useMemo(() => {
+    if (!locationConfirmed || !catalogBranchName) return "";
+    return `${branchSelection.branchId || ""}|${catalogBranchName}`;
+  }, [locationConfirmed, branchSelection.branchId, catalogBranchName]);
+
   useEffect(() => {
-    if (!isClientReady || catalogBranchCandidates.length === 0) {
+    if (!isClientReady || !catalogFetchKey || !catalogBranchName) {
+      if (!catalogFetchKey) catalogRequestKeyRef.current = "";
       setStorefrontCategories([]);
       setStorefrontProductsRaw([]);
       setCatalogLoaded(false);
@@ -286,8 +276,8 @@ const CustomerSite = ({ onOpenAdmin }) => {
       return;
     }
 
-    const requestKey = catalogBranchCandidates.join("|");
-    catalogRequestKeyRef.current = requestKey;
+    // Already loaded for this branch → skip (until refresh or branch change).
+    if (catalogRequestKeyRef.current === catalogFetchKey) return;
 
     let cancelled = false;
     setCatalogLoading(true);
@@ -296,25 +286,32 @@ const CustomerSite = ({ onOpenAdmin }) => {
 
     void (async () => {
       const domain = getPublicFrontendDomainUrl();
+      const activeBranchId = branchSelection.branchId || "";
+      const candidates = [catalogBranchName]
+        .map((value) => String(value || "").trim())
+        .filter(Boolean);
+
       let lastCatsError = "";
       let lastProdsError = "";
       let loaded = false;
 
-      for (const candidate of catalogBranchCandidates) {
-        if (cancelled || catalogRequestKeyRef.current !== requestKey) return;
+      for (const candidate of candidates) {
+        if (cancelled) return;
 
         const [cats, prods] = await Promise.all([
           getUserCatalogCategories({
             frontendDomainUrl: domain,
+            branchId: activeBranchId || undefined,
             branchName: candidate
           }),
           getUserCatalogProducts({
             frontendDomainUrl: domain,
+            branchId: activeBranchId || undefined,
             branchName: candidate
           })
         ]);
 
-        if (cancelled || catalogRequestKeyRef.current !== requestKey) return;
+        if (cancelled) return;
 
         const catsMessage = userCatalogApiMessage(
           cats.data,
@@ -368,12 +365,11 @@ const CustomerSite = ({ onOpenAdmin }) => {
         break;
       }
 
-      if (cancelled || catalogRequestKeyRef.current !== requestKey) return;
+      if (cancelled) return;
 
       if (!loaded) {
         setStorefrontCategories([]);
         setStorefrontProductsRaw([]);
-        // Only one quiet failure toast pair after all candidates fail.
         if (lastCatsError) {
           addToastRef.current("Categories unavailable", lastCatsError, "error");
         }
@@ -382,6 +378,7 @@ const CustomerSite = ({ onOpenAdmin }) => {
         }
       }
 
+      catalogRequestKeyRef.current = catalogFetchKey;
       setCatalogLoading(false);
       setCatalogLoaded(true);
     })();
@@ -389,7 +386,7 @@ const CustomerSite = ({ onOpenAdmin }) => {
     return () => {
       cancelled = true;
     };
-  }, [isClientReady, catalogBranchCandidates]);
+  }, [isClientReady, catalogFetchKey, catalogBranchName, branchSelection.branchId]);
 
   useEffect(() => {
     if (latestOrder) {
@@ -556,12 +553,17 @@ const CustomerSite = ({ onOpenAdmin }) => {
         : null) ||
       product?.variants?.[0] ||
       null;
+    const sellFrom = (variant) => {
+      if (!variant) return null;
+      if (variant.hasDiscount && Number(variant.finalPrice) > 0) return Number(variant.finalPrice);
+      if (Number(variant.price) > 0) return Number(variant.price);
+      return null;
+    };
     const basePrice =
-      (typeof selectedVariant?.price === "number" && selectedVariant.price > 0
-        ? selectedVariant.price
-        : null) ??
-      (typeof matchedVariant?.price === "number" && matchedVariant.price > 0
-        ? matchedVariant.price
+      sellFrom(selectedVariant) ??
+      sellFrom(matchedVariant) ??
+      (product?.hasDiscount && Number(product?.finalPrice) > 0
+        ? Number(product.finalPrice)
         : null) ??
       (Number(product?.price) > 0 ? Number(product.price) : null) ??
       (Number(product?.sellingPrice) > 0 ? Number(product.sellingPrice) : 0);
@@ -1156,8 +1158,15 @@ const CustomerSite = ({ onOpenAdmin }) => {
         <Hero
     onOrderNow={() => scrollToSection("menu-section")}
     onExploreMenu={() => scrollToSection("menu-section")}
-    branchName={isClientReady ? currentBranch?.shortName || currentBranch?.name || "" : ""}
-    enabled={isClientReady}
+    branchName={
+      isClientReady && locationConfirmed
+        ? branchSelection.branchName ||
+          currentBranch?.name ||
+          currentBranch?.shortName ||
+          ""
+        : ""
+    }
+    enabled={isClientReady && locationConfirmed}
   />
 
         {
@@ -1305,6 +1314,12 @@ const CustomerSite = ({ onOpenAdmin }) => {
     product={selectedProductForModal}
     onClose={() => setSelectedProductForModal(null)}
     onAddToCart={handleAddToCart}
+    isFavorite={
+      selectedProductForModal
+        ? favorites.includes(selectedProductForModal.id)
+        : false
+    }
+    onToggleFavorite={handleToggleFavorite}
   />
 
       {

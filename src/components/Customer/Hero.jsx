@@ -24,6 +24,7 @@ const Hero = ({
   );
   const autoSlideRef = useRef(null);
   const progressIntervalRef = useRef(null);
+  const bannersFetchKeyRef = useRef("");
   const defaultBanner = {
     id: "default-home-banner",
     title: "CRAFTED SMASH",
@@ -42,13 +43,17 @@ const Hero = ({
   };
   useEffect(() => {
     if (!enabled || !branchName) {
+      if (!enabled) bannersFetchKeyRef.current = "";
       setPublicBanners(null);
       setIsFetchingBanners(true);
       return;
     }
+    const fetchKey = String(branchName).trim();
+    if (!fetchKey || bannersFetchKeyRef.current === fetchKey) return;
+
     let isCurrent = true;
     setIsFetchingBanners(true);
-    void getPublicRestaurantBanners(getPublicFrontendDomainUrl()).then((result) => {
+    void getPublicRestaurantBanners(getPublicFrontendDomainUrl(), fetchKey).then((result) => {
       if (!isCurrent) return;
       if (!result.ok) {
         console.error("Public restaurant banners could not be loaded:", result.data);
@@ -56,6 +61,7 @@ const Hero = ({
         setIsFetchingBanners(false);
         return;
       }
+      bannersFetchKeyRef.current = fetchKey;
       setPublicBanners(result.banners);
       setIsFetchingBanners(false);
     });

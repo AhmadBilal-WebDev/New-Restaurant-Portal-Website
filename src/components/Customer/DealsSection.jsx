@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRestaurant } from '@/contexts/RestaurantContext';
 import {
   getPublicDealBranchName,
@@ -69,12 +69,24 @@ const DealsSection = ({
     branchLabel: "",
     message: ""
   });
+  const dealsFetchKeyRef = useRef("");
 
-  const branchCandidates = useMemo(() => {
+  const primaryDealBranchName = useMemo(() => {
     const values = [
       typeof branchName === "string" ? branchName : "",
       getPublicDealBranchName(branch),
-      branch?.name,
+      branch?.name
+    ];
+    for (const value of values) {
+      const trimmed = typeof value === "string" ? value.trim() : "";
+      if (trimmed) return trimmed;
+    }
+    return "";
+  }, [branchName, branch?.id, branch?.name]);
+
+  const branchCandidates = useMemo(() => {
+    const values = [
+      primaryDealBranchName,
       branch?.city,
       branch?.shortName,
       branch?.area
@@ -88,17 +100,25 @@ const DealsSection = ({
       }
     }
     return unique;
-  }, [branchName, branch]);
+  }, [primaryDealBranchName, branch?.city, branch?.shortName, branch?.area]);
+
+  const dealsFetchKey = useMemo(
+    () => (enabled && primaryDealBranchName ? primaryDealBranchName : ""),
+    [enabled, primaryDealBranchName]
+  );
 
   useEffect(() => {
     let cancelled = false;
-    if (!enabled || branchCandidates.length === 0) {
+    if (!enabled || !dealsFetchKey || branchCandidates.length === 0) {
+      dealsFetchKeyRef.current = "";
       setDeals([]);
       setLoading(false);
       setErrorMessage("");
       setApiMeta({ count: null, branchLabel: "", message: "" });
       return;
     }
+
+    if (dealsFetchKeyRef.current === dealsFetchKey) return;
 
     const domain = getPublicFrontendDomainUrl();
     setLoading(true);
@@ -151,6 +171,7 @@ const DealsSection = ({
           .filter(isPublicDealVisible)
           .sort((first, second) => (first.displayOrder || 0) - (second.displayOrder || 0));
 
+        dealsFetchKeyRef.current = dealsFetchKey;
         setDeals(mapped);
         setApiMeta({
           count: typeof result.count === "number" ? result.count : mapped.length,
@@ -179,7 +200,7 @@ const DealsSection = ({
     return () => {
       cancelled = true;
     };
-  }, [branchCandidates, enabled]);
+  }, [branchCandidates, dealsFetchKey, enabled]);
 
   return (
     <section

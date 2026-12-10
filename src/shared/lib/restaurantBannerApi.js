@@ -1,4 +1,5 @@
 import { expireOwnerSession, getOwnerSession } from "./ownerSession";
+import { oncePerKey } from "./oncePerKey";
 const RESTAURANT_BANNER_TAGS = [
   { value: "flat_discount", label: "Flat Discount" },
   { value: "combo_deal", label: "Combo Deal" },
@@ -142,9 +143,11 @@ async function getRestaurantBanners(domain, branchName) {
   if (branchName) query.set("branchName", branchName);
   return request(`/api/restaurant/banner?${query.toString()}`, "GET");
 }
-async function getPublicRestaurantBanners(domain) {
+async function getPublicRestaurantBanners(domain, branchName) {
   const query = new URLSearchParams({ domain });
-  return request(`/api/restaurant/banner/public?${query.toString()}`, "GET", void 0, true);
+  if (branchName) query.set("branchName", branchName);
+  const path = `/api/restaurant/banner/public?${query.toString()}`;
+  return oncePerKey(`banner-public:${path}`, () => request(path, "GET", void 0, true));
 }
 async function createRestaurantBanner(domain, payload) {
   const query = new URLSearchParams({ domain });

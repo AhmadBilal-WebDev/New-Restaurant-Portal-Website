@@ -10,10 +10,10 @@ async function proxyProductById(request, id, method) {
   const baseUrl = API_BASE_URL.replace(/\/$/, "");
   const authHeader = request.headers.get("authorization");
   const target = new URL(`${baseUrl}/api/restaurant/catalog/products/${id}`);
-  const frontendDomainUrl = request.nextUrl.searchParams.get("frontendDomainUrl");
-  if (frontendDomainUrl) target.searchParams.set("frontendDomainUrl", frontendDomainUrl);
-  const branchName = request.nextUrl.searchParams.get("branchName");
-  if (branchName) target.searchParams.set("branchName", branchName);
+  for (const key of ["frontendDomainUrl", "branchId", "branchName"]) {
+    const value = request.nextUrl.searchParams.get(key);
+    if (value) target.searchParams.set(key, value);
+  }
   let body = void 0;
   if (method === "PUT") {
     try {

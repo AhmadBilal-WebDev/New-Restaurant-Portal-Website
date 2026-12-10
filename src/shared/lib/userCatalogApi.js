@@ -1,4 +1,5 @@
 import { getPublicFrontendDomainUrl } from "./catalogApi";
+import { oncePerKey } from "./oncePerKey";
 
 function asRecord(value) {
   if (value && typeof value === "object" && !Array.isArray(value)) return value;
@@ -68,17 +69,56 @@ function normalizeTags(value) {
     .filter(Boolean);
 }
 
-function branchNames(value) {
+function computeFinalPrice(price, discountPercent) {
+  const base = Number(price) || 0;
+  const pct = Math.max(0, Math.min(100, Number(discountPercent) || 0));
+  if (base <= 0 || pct <= 0) return base;
+  return Math.round(base * (1 - pct / 100) * 100) / 100;
+}
+
+function mapBranchList(value) {
   if (Array.isArray(value)) {
-    return value.map((item) => String(item || "").trim()).filter(Boolean);
+    return value
+      .map((item) => {
+        if (typeof item === "string" && item.trim()) {
+          return { id: item.trim(), name: item.trim(), slug: "", branchCode: "" };
+        }
+        const row = asRecord(item);
+        if (!row) return null;
+        const id = readId(row) || textValue(row, ["branchId"]);
+        const name = textValue(row, ["name", "branchName", "branchCode"]);
+        if (!id && !name) return null;
+        return {
+          id: id || name,
+          name: name || id,
+          slug: textValue(row, ["slug"]),
+          branchCode: textValue(row, ["branchCode", "shortName", "code"])
+        };
+      })
+      .filter(Boolean);
   }
-  if (typeof value === "string" && value.trim()) return [value.trim()];
+  if (typeof value === "string" && value.trim()) {
+    return [{ id: value.trim(), name: value.trim(), slug: "", branchCode: "" }];
+  }
   const row = asRecord(value);
-  if (row) {
-    const name = textValue(row, ["name", "branchName"]);
-    return name ? [name] : [];
-  }
-  return [];
+  if (!row) return [];
+  const id = readId(row) || textValue(row, ["branchId"]);
+  const name = textValue(row, ["name", "branchName", "branchCode"]);
+  if (!id && !name) return [];
+  return [
+    {
+      id: id || name,
+      name: name || id,
+      slug: textValue(row, ["slug"]),
+      branchCode: textValue(row, ["branchCode", "shortName", "code"])
+    }
+  ];
+}
+
+function branchNames(value) {
+  return mapBranchList(value)
+    .map((branch) => branch.name)
+    .filter(Boolean);
 }
 
 function mapVariant(item, index) {
@@ -87,14 +127,34 @@ function mapVariant(item, index) {
   const name = textValue(row, ["name", "title", "size"]);
   if (!name) return null;
   if (row.isActive === false) return null;
+  const listPrice = numberValue(row, ["price", "sellingPrice", "listPrice"], 0);
+  const discount = numberValue(row, ["discount", "discountPercent"], 0);
+  const finalPrice = numberValue(
+    row,
+    ["finalPrice"],
+    computeFinalPrice(listPrice, discount)
+  );
+  const hasDiscount = boolValue(row, ["hasDiscount"], discount > 0 && finalPrice < listPrice);
+  const sellPrice = hasDiscount ? finalPrice : listPrice;
   return {
     id: textValue(row, ["id", "_id"]) || `variant-${index}`,
     name,
-    size: textValue(row, ["size"]),
+    size: textValue(row, ["size"]) || name,
     portion: textValue(row, ["portion"]),
-    price: numberValue(row, ["price", "sellingPrice"], 0),
-    discountPrice:
-      typeof row.discountPrice === "number" ? row.discountPrice : numberValue(row, ["discountPrice"], 0) || null,
+    listPrice,
+    price: sellPrice,
+    discount,
+    discountPercent: numberValue(row, ["discountPercent"], discount),
+    discountAmount: numberValue(
+      row,
+      ["discountAmount"],
+      Math.max(0, listPrice - finalPrice)
+    ),
+    finalPrice,
+    hasDiscount,
+    // legacy absolute discount field (kept for older UI paths)
+    discountPrice: hasDiscount ? finalPrice : null,
+    originalPrice: hasDiscount ? listPrice : void 0,
     sku: textValue(row, ["sku"]),
     isActive: boolValue(row, ["isActive"], true)
   };
@@ -106,12 +166,13 @@ function mapAddon(item, index) {
   const name = textValue(row, ["name", "title"]);
   if (!name) return null;
   if (row.isActive === false) return null;
+  const maxQuantity = numberValue(row, ["maxQuantity", "maxQty"], 0);
   return {
     id: textValue(row, ["id", "_id"]) || `addon-${index}`,
     name,
     price: numberValue(row, ["price"], 0),
     isRequired: boolValue(row, ["isRequired"], false),
-    maxQuantity: numberValue(row, ["maxQuantity"], 1),
+    maxQuantity: maxQuantity > 0 ? maxQuantity : undefined,
     isActive: boolValue(row, ["isActive"], true)
   };
 }
@@ -153,13 +214,33 @@ function mapUserProduct(row) {
 
   const displayTags = normalizeTags(record.tags);
   const tagKeys = displayTags.map((tag) => tag.key);
-  const sellingPrice = numberValue(record, ["sellingPrice", "price"], 0);
-  const discountPrice = numberValue(record, ["discountPrice"], 0);
-  const originalPrice =
-    discountPrice > 0
-      ? sellingPrice + discountPrice
-      : numberValue(record, ["originalPrice", "costPrice"], 0) > sellingPrice
-        ? numberValue(record, ["originalPrice", "costPrice"], 0)
+  const listPrice = numberValue(record, ["price", "sellingPrice", "listPrice", "amount"], 0);
+  const discount = numberValue(record, ["discount", "discountPercent"], 0);
+  const finalPrice = numberValue(
+    record,
+    ["finalPrice"],
+    computeFinalPrice(listPrice, discount)
+  );
+  const hasDiscount = boolValue(
+    record,
+    ["hasDiscount"],
+    discount > 0 && finalPrice > 0 && finalPrice < listPrice
+  );
+  const discountAmount = numberValue(
+    record,
+    ["discountAmount"],
+    Math.max(0, listPrice - finalPrice)
+  );
+  const discountPercent = numberValue(record, ["discountPercent"], discount);
+  const sellPrice = hasDiscount ? finalPrice : listPrice;
+  // Legacy absolute discountPrice support
+  const legacyDiscountPrice = numberValue(record, ["discountPrice"], 0);
+  const originalPrice = hasDiscount
+    ? listPrice
+    : legacyDiscountPrice > 0 && listPrice > legacyDiscountPrice
+      ? listPrice
+      : numberValue(record, ["originalPrice"], 0) > sellPrice
+        ? numberValue(record, ["originalPrice"], 0)
         : void 0;
   const prep = numberValue(record, ["preparationTime"], 0);
   const calories = numberValue(record, ["calories"], 0);
@@ -168,6 +249,7 @@ function mapUserProduct(row) {
     textValue(record, ["categoryId"]) ||
     (categoryRow ? readId(categoryRow) : "") ||
     textValue(record, ["category"]);
+  const branches = mapBranchList(record.branch ?? record.branches ?? record.branchName);
   const variants = (Array.isArray(record.variants) ? record.variants : [])
     .map(mapVariant)
     .filter(Boolean);
@@ -183,34 +265,59 @@ function mapUserProduct(row) {
   const availabilityStatus = textValue(record, ["availabilityStatus"]) || "available";
   const isActive = boolValue(record, ["isActive"], true);
   const stockQuantity = numberValue(record, ["stockQuantity"], 0);
+  const statusLower = availabilityStatus.toLowerCase();
   const inStock =
     isActive &&
-    availabilityStatus.toLowerCase() !== "unavailable" &&
+    statusLower !== "unavailable" &&
+    statusLower !== "out_of_stock" &&
     !tagKeys.includes("outofstock") &&
     stockQuantity !== 0;
+  const displayOrder = numberValue(record, ["displayOrder", "sort", "order"], 0);
 
   return {
     id,
+    merchantId: textValue(record, ["merchantId", "merchant_id"]),
+    bussinessId: textValue(record, ["bussinessId", "businessId"]),
     name: textValue(record, ["name", "productName", "title"]),
     slug: textValue(record, ["slug"]),
     sku: textValue(record, ["sku"]),
     description: textValue(record, ["description", "desc"]),
-    image: textValue(record, ["image", "imageUrl", "photo"]),
+    image: textValue(record, ["image", "img", "imageUrl", "photo"]),
     category: categoryId,
-    categoryName: categoryRow ? textValue(categoryRow, ["name", "title"]) : "",
-    price: sellingPrice,
-    originalPrice: originalPrice && originalPrice > sellingPrice ? originalPrice : void 0,
-    sellingPrice,
-    discountPrice,
+    categoryId,
+    categoryName: categoryRow ? textValue(categoryRow, ["name", "title"]) : textValue(record, ["categoryName"]),
+    categoryRef: categoryRow
+      ? {
+          id: categoryId,
+          name: textValue(categoryRow, ["name", "title"]),
+          slug: textValue(categoryRow, ["slug"]),
+          showAllBranches: boolValue(categoryRow, ["showAllBranches"], false)
+        }
+      : null,
+    // Storefront sell price = finalPrice when discounted
+    price: sellPrice,
+    listPrice,
+    originalPrice: originalPrice && originalPrice > sellPrice ? originalPrice : void 0,
+    finalPrice,
+    discount,
+    discountPercent,
+    discountAmount,
+    hasDiscount,
+    sellingPrice: listPrice,
+    discountPrice: hasDiscount ? finalPrice : legacyDiscountPrice || 0,
     tax: numberValue(record, ["tax"], 0),
     rating: numberValue(record, ["rating", "avgRating"], 4.8),
     reviewsCount: numberValue(record, ["reviewsCount", "reviewCount"], 0),
     tags: tagKeys,
     displayTags,
-    promotionalTag: resolvePromotionalTag(tagKeys, sellingPrice, originalPrice),
+    promotionalTag: resolvePromotionalTag(
+      tagKeys,
+      sellPrice,
+      originalPrice && originalPrice > sellPrice ? originalPrice : null
+    ),
     isPopular: tagKeys.includes("popular") || boolValue(record, ["isRecommended"], false),
     isFeatured: boolValue(record, ["isFeatured"], tagKeys.includes("featured")),
-    isRecommended: boolValue(record, ["isRecommended"], false),
+    isRecommended: boolValue(record, ["isRecommended"], tagKeys.includes("recommended")),
     isBestseller: tagKeys.includes("bestseller") || tagKeys.includes("best_seller"),
     isNew: tagKeys.includes("new"),
     inStock,
@@ -232,9 +339,18 @@ function mapUserProduct(row) {
     variants,
     addons,
     availableAddons: addons,
-    branchName: branchNames(record.branchName),
+    branches,
+    branchName: branches.map((branch) => branch.name).filter(Boolean),
+    branchId: branches[0]?.id || textValue(record, ["branchId"]),
     showAllBranches: boolValue(record, ["showAllBranches"], false),
-    sort: numberValue(record, ["sort", "displayOrder"], 0)
+    displayOrder,
+    sort: displayOrder,
+    createdBy: textValue(record, ["createdBy"]),
+    createdByType: textValue(record, ["createdByType"]),
+    createdByName: textValue(record, ["createdByName"]),
+    createdByRole: textValue(record, ["createdByRole"]),
+    createdAt: textValue(record, ["createdAt", "created_at"]),
+    updatedAt: textValue(record, ["updatedAt", "updated_at"])
   };
 }
 
@@ -244,6 +360,7 @@ function mapUserCategory(row) {
   const id = readId(record);
   if (!id) return null;
   const displayTags = normalizeTags(record.tags);
+  const branches = mapBranchList(record.branch ?? record.branches ?? record.branchName);
   return {
     id,
     name: textValue(record, ["name", "categoryName", "title"]),
@@ -253,8 +370,11 @@ function mapUserCategory(row) {
     isActive: boolValue(record, ["isActive"], true),
     isFeatured: boolValue(record, ["isFeatured"], false),
     showAllBranches: boolValue(record, ["showAllBranches"], false),
-    branchName: branchNames(record.branchName),
+    branches,
+    branchName: branches.length ? branches.map((b) => b.name) : branchNames(record.branchName),
+    branchId: branches[0]?.id || textValue(record, ["branchId"]),
     order: numberValue(record, ["sort", "displayOrder", "order"], 0),
+    displayOrder: numberValue(record, ["displayOrder", "sort", "order"], 0),
     itemCount: numberValue(record, ["productsCount", "itemCount", "count"], 0),
     tags: displayTags.map((tag) => tag.key),
     displayTags,
@@ -271,36 +391,46 @@ function apiMessage(data, fallback) {
 async function requestUserCatalog(path, params) {
   const query = new URLSearchParams();
   if (params.frontendDomainUrl) query.set("frontendDomainUrl", params.frontendDomainUrl);
+  if (params.branchId) query.set("branchId", params.branchId);
   if (params.branchName) query.set("branchName", params.branchName);
-
-  try {
-    const response = await fetch(`${path}?${query.toString()}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      cache: "no-store"
-    });
-    const text = await response.text();
-    let data;
-    try {
-      data = text ? JSON.parse(text) : { message: "Empty response from backend" };
-    } catch {
-      data = { message: text || "Backend returned non-JSON response." };
-    }
-    return { ok: response.ok, status: response.status, data };
-  } catch (error) {
-    return {
-      ok: false,
-      status: 503,
-      data: { message: error instanceof Error ? error.message : "Network error" }
-    };
+  if (typeof params.showAllBranches === "boolean") {
+    query.set("showAllBranches", params.showAllBranches ? "true" : "false");
   }
+
+  const requestKey = `${path}?${query.toString()}`;
+
+  return oncePerKey(requestKey, async () => {
+    try {
+      const response = await fetch(requestKey, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        cache: "no-store"
+      });
+      const text = await response.text();
+      let data;
+      try {
+        data = text ? JSON.parse(text) : { message: "Empty response from backend" };
+      } catch {
+        data = { message: text || "Backend returned non-JSON response." };
+      }
+      return { ok: response.ok, status: response.status, data };
+    } catch (error) {
+      return {
+        ok: false,
+        status: 503,
+        data: { message: error instanceof Error ? error.message : "Network error" }
+      };
+    }
+  });
 }
 
 async function getUserCatalogCategories(params = {}) {
   const frontendDomainUrl = params.frontendDomainUrl || getPublicFrontendDomainUrl();
   const result = await requestUserCatalog("/api/restaurant/user/catalog/categories", {
     frontendDomainUrl,
-    branchName: params.branchName
+    branchId: params.branchId,
+    branchName: params.branchName,
+    showAllBranches: params.showAllBranches
   });
   const record = asRecord(result.data) || {};
   const list = Array.isArray(record.categories) ? record.categories : [];
@@ -308,7 +438,10 @@ async function getUserCatalogCategories(params = {}) {
     ...result,
     message: apiMessage(result.data, ""),
     count: typeof record.count === "number" ? record.count : list.length,
-    branch: asRecord(record.branch),
+    success: record.success === true,
+    frontendDomainUrl:
+      typeof record.frontendDomainUrl === "string" ? record.frontendDomainUrl : frontendDomainUrl,
+    branch: mapBranchList(record.branch),
     categories: list.map(mapUserCategory).filter(Boolean).sort((a, b) => a.order - b.order)
   };
 }
@@ -317,7 +450,9 @@ async function getUserCatalogProducts(params = {}) {
   const frontendDomainUrl = params.frontendDomainUrl || getPublicFrontendDomainUrl();
   const result = await requestUserCatalog("/api/restaurant/user/catalog/products", {
     frontendDomainUrl,
-    branchName: params.branchName
+    branchId: params.branchId,
+    branchName: params.branchName,
+    showAllBranches: params.showAllBranches
   });
   const record = asRecord(result.data) || {};
   const list = Array.isArray(record.products) ? record.products : [];
@@ -325,11 +460,14 @@ async function getUserCatalogProducts(params = {}) {
     ...result,
     message: apiMessage(result.data, ""),
     count: typeof record.count === "number" ? record.count : list.length,
-    branch: asRecord(record.branch),
+    success: record.success === true,
+    frontendDomainUrl:
+      typeof record.frontendDomainUrl === "string" ? record.frontendDomainUrl : frontendDomainUrl,
+    branch: mapBranchList(record.branch),
     products: list
       .map(mapUserProduct)
       .filter(Boolean)
-      .sort((a, b) => a.sort - b.sort)
+      .sort((a, b) => (a.displayOrder ?? a.sort) - (b.displayOrder ?? b.sort))
   };
 }
 

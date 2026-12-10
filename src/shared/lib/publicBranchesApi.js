@@ -1,4 +1,5 @@
 import { getPublicFrontendDomainUrl } from "./catalogApi";
+import { oncePerKey } from "./oncePerKey";
 
 const LOCATION_SESSION_KEY = "bite_location_selection";
 
@@ -109,6 +110,8 @@ function collectBranches(payload) {
 
 async function getPublicBranches(frontendDomainUrl = getPublicFrontendDomainUrl()) {
   const query = new URLSearchParams({ frontendDomainUrl });
+  const requestKey = `branches-public:${query.toString()}`;
+  return oncePerKey(requestKey, async () => {
   try {
     const response = await fetch(`/api/restaurant/branches/public?${query}`, {
       method: "GET",
@@ -143,6 +146,7 @@ async function getPublicBranches(frontendDomainUrl = getPublicFrontendDomainUrl(
       message: "Branches API is not reachable."
     };
   }
+  });
 }
 
 async function checkBranchServiceArea(

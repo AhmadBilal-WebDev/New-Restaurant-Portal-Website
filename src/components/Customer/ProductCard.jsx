@@ -1,155 +1,266 @@
-import { Star, Plus, Heart, Flame, Clock } from "lucide-react";
+import {
+  Star,
+  Plus,
+  Heart,
+  Flame,
+  Clock,
+  SlidersHorizontal,
+  Layers3,
+  Sparkles,
+  Leaf,
+  Tag
+} from "lucide-react";
 import { useRestaurant } from "@/contexts/RestaurantContext";
-import { catalogTagLabel } from "@/shared/lib/catalogApi";
+
+function discountPercentOf(product) {
+  const explicit = Number(product.discountPercent ?? product.discount);
+  if (explicit > 0) return Math.round(explicit);
+  const original = Number(product.originalPrice || product.listPrice || 0);
+  const price = Number(product.price || product.finalPrice || 0);
+  if (original > price && original > 0) {
+    return Math.round(((original - price) / original) * 100);
+  }
+  return 0;
+}
+
+function statusBadge(product) {
+  if (product.isBestseller) {
+    return {
+      key: "bestseller",
+      label: "Best Seller",
+      className: "bg-[#E51B23] text-white",
+      icon: <Flame className="h-3 w-3 fill-current" />
+    };
+  }
+  if (product.isNew) {
+    return {
+      key: "new",
+      label: "New",
+      className: "bg-[#F5B82E] text-[#191919]",
+      icon: <Sparkles className="h-3 w-3" />
+    };
+  }
+  if (product.isPopular) {
+    return {
+      key: "popular",
+      label: "Popular",
+      className: "bg-[#FF5A1F] text-white",
+      icon: <Flame className="h-3 w-3 fill-current" />
+    };
+  }
+  if (product.isFeatured) {
+    return {
+      key: "featured",
+      label: "Featured",
+      className: "bg-[#191919] text-white",
+      icon: <Star className="h-3 w-3 fill-current" />
+    };
+  }
+  if (product.isRecommended) {
+    return {
+      key: "recommended",
+      label: "Recommended",
+      className: "bg-[#0F766E] text-white",
+      icon: <Heart className="h-3 w-3 fill-current" />
+    };
+  }
+  return null;
+}
 
 const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavorite }) => {
   const { formatPrice } = useRestaurant();
-  const displayTag = product.displayTags?.[0] || null;
-  const catalogTagKey =
-    displayTag?.key ||
-    product.tags?.find((tag) => {
-      const key = typeof tag === "string" ? tag : tag?.key;
-      return key && key !== "outofstock" && key !== "out_of_stock";
-    });
+  const pct = discountPercentOf(product);
+  const sell = Number(product.price || product.finalPrice || 0);
+  const original =
+    Number(product.originalPrice || product.listPrice || 0) > sell
+      ? Number(product.originalPrice || product.listPrice)
+      : null;
+  const prepLabel =
+    product.prepTime ||
+    (product.preparationTime ? `${product.preparationTime} mins` : "");
+  const variants = (product.variants || []).filter((v) => v.isActive !== false);
+  const addons = (product.availableAddons || product.addons || []).filter(
+    (a) => a.isActive !== false
+  );
+  const hasVariants = variants.length > 0;
+  const allergens = (product.allergens || [])
+    .map((item) => String(item || "").trim())
+    .filter(Boolean);
+  const badge = statusBadge(product);
+  const timeWindow =
+    product.availableFrom && product.availableTo
+      ? `${product.availableFrom}–${product.availableTo}`
+      : "";
 
-  const renderSingleTag = () => {
-    const promoType =
-      typeof product.promotionalTag === "object"
-        ? product.promotionalTag?.type
-        : product.promotionalTag;
-
-    if (promoType === "bestseller" || product.isBestseller) {
-      return (
-        <span className="inline-flex items-center gap-1 rounded-full bg-[#E51B23] px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-white shadow-sm sm:text-xs">
-          <Flame className="h-3 w-3 fill-current" />
-          Best Seller
-        </span>
-      );
+  const handleAction = (e) => {
+    e.stopPropagation();
+    if (hasVariants) {
+      onSelect(product);
+      return;
     }
-    if (promoType === "new" || product.isNew) {
-      return (
-        <span className="rounded-full bg-[#F5B82E] px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-[#191919] shadow-sm sm:text-xs">
-          {product.promotionalTag?.text || "New"}
-        </span>
-      );
-    }
-    if (
-      promoType === "discount" ||
-      (product.originalPrice && product.originalPrice > product.price)
-    ) {
-      const pct = product.originalPrice
-        ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
-        : 10;
-      return (
-        <span className="rounded-full bg-[#2E9B5B] px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-white shadow-sm sm:text-xs">
-          {pct}% OFF
-        </span>
-      );
-    }
-    return null;
+    onQuickAdd(product, e);
   };
 
   return (
-    <div
+    <article
       id={`product-card-${product.id}`}
       onClick={() => onSelect(product)}
-      className="group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-3xl border border-[#EEE7DC] bg-white p-4 shadow-soft-card transition-all duration-300 hover:-translate-y-1.5 hover:shadow-soft-card-hover sm:p-5"
+      className="group relative flex h-full min-h-[360px] cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#EEE7DC] bg-white shadow-soft-card transition-all duration-300 hover:-translate-y-1 hover:shadow-soft-card-hover sm:min-h-[400px] sm:rounded-3xl"
     >
-      <div className="relative mb-4 aspect-[4/3] w-full overflow-hidden rounded-2xl bg-[#F7F1E7]">
+      {/* Image — taller */}
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F7F1E7] sm:aspect-[5/4]">
         <img
           src={product.image}
           alt={product.name}
           referrerPolicy="no-referrer"
-          className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-105"
+          decoding="async"
+          className="h-full w-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-105"
           loading="lazy"
         />
 
-        <div className="absolute left-2.5 top-2.5 z-10">{renderSingleTag()}</div>
+        {/* Status badge (once) */}
+        {badge ? (
+          <span
+            className={`absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wide shadow-sm ${badge.className}`}
+          >
+            {badge.icon}
+            {badge.label}
+          </span>
+        ) : null}
+
+        {/* Discount tag on image — separate, not duplicated below */}
+        {pct > 0 ? (
+          <span className="absolute right-2.5 top-12 z-10 inline-flex items-center gap-1 rounded-full bg-[#2E9B5B] px-2.5 py-1 text-[10px] font-black uppercase tracking-wide text-white shadow-md sm:top-2.5 sm:right-12">
+            <Tag className="h-3 w-3" />
+            {pct}% OFF
+          </span>
+        ) : null}
 
         <button
+          type="button"
           onClick={(e) => onToggleFavorite(product.id, e)}
-          className={`absolute right-2.5 top-2.5 z-10 flex h-9 w-9 items-center justify-center rounded-full shadow-sm transition-all duration-200 ${
+          className={`absolute right-2.5 top-2.5 z-20 flex h-8 w-8 items-center justify-center rounded-full shadow-sm transition-all duration-200 sm:h-9 sm:w-9 ${
             isFavorite
-              ? "scale-110 bg-[#E51B23] text-white"
-              : "bg-white/90 text-neutral-500 backdrop-blur-xs hover:scale-105 hover:bg-white hover:text-[#E51B23]"
+              ? "bg-[#E51B23] text-white"
+              : "bg-white/95 text-neutral-500 hover:text-[#E51B23]"
           }`}
           aria-label={isFavorite ? "Remove from favorites" : "Add to favorites"}
         >
-          <Heart className={`h-4 w-4 ${isFavorite ? "fill-current" : ""}`} />
+          <Heart className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${isFavorite ? "fill-current" : ""}`} />
         </button>
 
-        {product.prepTime ? (
-          <div className="absolute bottom-2 left-2.5 flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
-            <Clock className="h-2.5 w-2.5" />
-            <span>{product.prepTime}</span>
-          </div>
-        ) : null}
+        <div className="absolute bottom-2.5 left-2.5 right-2.5 z-10 flex flex-wrap items-center gap-1.5">
+          {prepLabel ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-1 text-[10px] font-semibold text-white backdrop-blur-sm">
+              <Clock className="h-3 w-3" />
+              {prepLabel}
+            </span>
+          ) : null}
+          {product.calories ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-1 text-[10px] font-semibold text-white backdrop-blur-sm">
+              <Flame className="h-3 w-3 text-[#F5B82E]" />
+              {product.calories} kcal
+            </span>
+          ) : null}
+        </div>
       </div>
 
-      <div className="flex flex-1 flex-col justify-between">
-        <div>
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
-              <Star className="h-3.5 w-3.5 fill-current text-[#F5B82E]" />
-              <span className="text-xs font-extrabold text-[#191919]">{product.rating ?? 4.8}</span>
-              <span className="text-[11px] text-[#777777]">({product.reviewsCount || 0})</span>
-            </div>
-            {product.calories ? (
-              <span className="text-[11px] font-medium text-[#777777]">{product.calories} kcal</span>
-            ) : null}
-          </div>
-
-          {product.categoryName ? (
-            <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[#E51B23]/80">
-              {product.categoryName}
-            </p>
-          ) : null}
-
-          <h3 className="mb-1.5 font-['Outfit'] text-base font-black leading-snug text-[#191919] transition-colors group-hover:text-[#E51B23] sm:text-lg">
-            {product.name}
-          </h3>
-
-          {(displayTag || catalogTagKey) && (
-            <span className="mb-2 inline-flex items-center gap-1 rounded-full bg-[#FFF1E8] px-2.5 py-1 text-[10px] font-extrabold text-[#C94312]">
-              {displayTag?.emoji ? <span>{displayTag.emoji}</span> : null}
-              {displayTag?.label ||
-                catalogTagLabel(typeof catalogTagKey === "string" ? catalogTagKey : catalogTagKey?.key)}
+      {/* Body */}
+      <div className="flex flex-1 flex-col gap-1.5 p-3 sm:gap-2 sm:p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <Star className="h-3.5 w-3.5 fill-[#F5B82E] text-[#F5B82E]" />
+            <span className="text-xs font-extrabold text-[#191919]">
+              {product.rating ?? 4.8}
             </span>
-          )}
+            <span className="text-[11px] text-[#777777]">
+              ({product.reviewsCount || 0})
+            </span>
+          </div>
+          {timeWindow ? (
+            <span className="truncate text-[10px] font-semibold text-[#777777]">
+              {timeWindow}
+            </span>
+          ) : null}
+        </div>
 
-          <p className="mb-4 line-clamp-2 text-xs leading-relaxed text-[#777777] sm:text-sm">
+        {product.categoryName ? (
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#E51B23]">
+            {product.categoryName}
+          </p>
+        ) : null}
+
+        <h3 className="font-['Outfit'] text-[15px] font-black leading-snug text-[#191919] transition-colors group-hover:text-[#E51B23] sm:text-base">
+          {product.name}
+        </h3>
+
+        {product.description ? (
+          <p className="line-clamp-2 text-xs leading-relaxed text-[#777777] sm:text-[13px]">
             {product.description}
           </p>
+        ) : null}
+
+        {/* Customer-useful facts — no duplicate promo chips */}
+        <div className="mt-0.5 flex flex-wrap gap-1.5">
+          {hasVariants ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF4ED] px-2 py-0.5 text-[10px] font-bold text-[#C94312]">
+              <Layers3 className="h-3 w-3" />
+              {variants.length} size{variants.length === 1 ? "" : "s"}
+            </span>
+          ) : null}
+          {addons.length > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#F4F1EC] px-2 py-0.5 text-[10px] font-bold text-[#5C564E]">
+              <Plus className="h-3 w-3" />
+              {addons.length} extra{addons.length === 1 ? "" : "s"}
+            </span>
+          ) : null}
+          {allergens.length > 0 ? (
+            <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#EEF8F0] px-2 py-0.5 text-[10px] font-bold text-[#2E9B5B]">
+              <Leaf className="h-3 w-3 shrink-0" />
+              <span className="truncate">{allergens.slice(0, 2).join(", ")}</span>
+            </span>
+          ) : null}
         </div>
 
-        <div className="mt-auto flex items-center justify-between border-t border-[#EEE7DC]/80 pt-3">
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-['Outfit'] text-lg font-black text-[#191919] sm:text-xl">
-              {formatPrice(product.price)}
-            </span>
-            {product.originalPrice ? (
-              <span className="text-xs font-semibold text-[#777777] line-through">
-                {formatPrice(product.originalPrice)}
+        <div className="mt-auto flex items-end justify-between gap-2 border-t border-[#EEE7DC]/80 pt-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-baseline gap-1.5">
+              <span className="font-['Outfit'] text-base font-black text-[#191919] sm:text-lg">
+                {formatPrice(sell)}
               </span>
+              {original ? (
+                <span className="text-[11px] font-semibold text-[#777777] line-through">
+                  {formatPrice(original)}
+                </span>
+              ) : null}
+            </div>
+            {hasVariants ? (
+              <p className="mt-0.5 text-[10px] font-medium text-[#777777]">From base size</p>
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="hidden text-xs font-bold text-[#E51B23] group-hover:underline sm:inline">
-              {product.variants?.length ? "Customize" : "Add"}
-            </span>
-            <button
-              onClick={(e) => onQuickAdd(product, e)}
-              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#E51B23] text-white shadow-glow-red transition-all duration-200 hover:scale-110 hover:bg-[#B90F16] active:scale-95 sm:h-10 sm:w-10"
-              title="Add to order"
-              aria-label={`Add ${product.name} to order`}
-            >
-              <Plus className="h-5 w-5 stroke-[2.5]" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleAction}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#E51B23] px-3 py-2 text-[11px] font-bold text-white shadow-glow-red transition-all duration-200 hover:bg-[#B90F16] active:scale-95 sm:text-xs"
+            title={hasVariants ? `Customize ${product.name}` : `Add ${product.name}`}
+            aria-label={hasVariants ? `Customize ${product.name}` : `Add ${product.name}`}
+          >
+            {hasVariants ? (
+              <>
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>Customize</span>
+              </>
+            ) : (
+              <>
+                <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
+                <span>Add</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
-    </div>
+    </article>
   );
 };
 

@@ -1,5 +1,6 @@
 import { expireOwnerSession, getOwnerSession } from "./ownerSession";
 import { CATALOG_TAGS } from "./catalogApi";
+import { oncePerKey } from "./oncePerKey";
 
 const RESTAURANT_DEAL_TAGS = CATALOG_TAGS.map((tag) => ({
   value: tag.key,
@@ -360,7 +361,10 @@ function getPublicRestaurantDeals(domain, branchName) {
   if (domain) query.set("domain", String(domain).trim());
   const branch = typeof branchName === "string" ? branchName.trim() : getPublicDealBranchName(branchName);
   if (branch) query.set("branchName", branch);
-  return request(`/api/restaurant/deals/public?${query.toString()}`, "GET", undefined, true);
+  const path = `/api/restaurant/deals/public?${query.toString()}`;
+  return oncePerKey(`deals-public:${path}`, () =>
+    request(path, "GET", undefined, true)
+  );
 }
 
 function createRestaurantDeal(domain, payload) {

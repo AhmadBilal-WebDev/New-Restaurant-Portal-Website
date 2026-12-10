@@ -235,11 +235,25 @@ const LocationModal = ({
   const addressSuggestTimerRef = useRef(null);
   const addressBlurTimerRef = useRef(null);
   const skipNextAddressSuggestRef = useRef(false);
+  const branchesLoadedRef = useRef(false);
 
   const branches = publicBranches.length ? publicBranches : fallbackBranches;
 
   useEffect(() => {
     if (!isOpen) return;
+    if (branchesLoadedRef.current && publicBranches.length > 0) {
+      setSelectedBranchId((prev) => {
+        if (prev && publicBranches.some((b) => b.id === prev)) return prev;
+        if (
+          currentSelection?.branchId &&
+          publicBranches.some((b) => b.id === currentSelection.branchId)
+        ) {
+          return currentSelection.branchId;
+        }
+        return prev || publicBranches[0]?.id || "";
+      });
+      return;
+    }
     let cancelled = false;
     async function load() {
       setLoadingBranches(true);
@@ -247,6 +261,7 @@ const LocationModal = ({
       if (cancelled) return;
       setLoadingBranches(false);
       if (result.ok && result.branches.length) {
+        branchesLoadedRef.current = true;
         setPublicBranches(result.branches);
         setSelectedBranchId((prev) => {
           if (prev && result.branches.some((b) => b.id === prev)) return prev;
@@ -264,6 +279,8 @@ const LocationModal = ({
     return () => {
       cancelled = true;
     };
+    // publicBranches intentionally omitted — guarded by branchesLoadedRef
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, currentSelection?.branchId]);
 
   useEffect(() => {
@@ -277,7 +294,14 @@ const LocationModal = ({
     setShowAddressSuggestions(false);
     setResolvedPlaceName(currentSelection?.locationLabel || "");
     setGpsSecureContext(isGeolocationSecureContext());
-  }, [isOpen, currentSelection]);
+  }, [
+    isOpen,
+    currentSelection?.branchId,
+    currentSelection?.orderMode,
+    currentSelection?.latitude,
+    currentSelection?.longitude,
+    currentSelection?.locationLabel
+  ]);
 
   useEffect(() => {
     return () => {

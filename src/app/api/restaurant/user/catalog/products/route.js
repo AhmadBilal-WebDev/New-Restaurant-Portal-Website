@@ -12,7 +12,7 @@ async function GET(request) {
 
   const baseUrl = API_BASE_URL.replace(/\/$/, "");
   const target = new URL(`${baseUrl}/api/restaurant/user/catalog/products`);
-  for (const key of ["frontendDomainUrl", "branchName"]) {
+  for (const key of ["frontendDomainUrl", "branchId", "branchName", "showAllBranches"]) {
     const value = request.nextUrl.searchParams.get(key);
     if (value) target.searchParams.set(key, value);
   }
