@@ -259,7 +259,7 @@ const ProductDetailModal = ({
     );
     onClose();
   };
-
+  
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4 md:p-6">
       <div
