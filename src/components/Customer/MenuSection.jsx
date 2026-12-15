@@ -1,9 +1,153 @@
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { ProductCard } from "./ProductCard";
-import { Search, X, SlidersHorizontal, Utensils, RefreshCw, ChevronLeft, ChevronRight, Zap } from "lucide-react";
+import {
+  Search,
+  X,
+  SlidersHorizontal,
+  Utensils,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  Zap,
+  Star
+} from "lucide-react";
 import { useRestaurant } from '@/contexts/RestaurantContext';
 import heroMealImg from '@/assets/images/hero_burger_meal_1789195599245.jpg';
 import { categoryTagLabel } from '@/shared/lib/catalogApi';
+
+function CategoryProductScroller({
+  products,
+  onSelectProduct,
+  onQuickAdd,
+  favorites,
+  onToggleFavorite
+}) {
+  const scrollerRef = useRef(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const useCarousel = products.length > 4;
+
+  const updateScrollState = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    const max = el.scrollWidth - el.clientWidth;
+    setCanScrollLeft(el.scrollLeft > 8);
+    setCanScrollRight(max > 8 && el.scrollLeft < max - 8);
+  }, []);
+
+  useEffect(() => {
+    updateScrollState();
+    const el = scrollerRef.current;
+    if (!el) return undefined;
+    const onScroll = () => updateScrollState();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", updateScrollState);
+    const timer = window.setTimeout(updateScrollState, 80);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", updateScrollState);
+      window.clearTimeout(timer);
+    };
+  }, [products, updateScrollState, useCarousel]);
+
+  const scrollByDir = (direction) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const amount = Math.max(240, Math.floor(el.clientWidth * 0.85));
+    el.scrollBy({
+      left: direction === "left" ? -amount : amount,
+      behavior: "smooth"
+    });
+  };
+
+  if (!useCarousel) {
+    return (
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 md:gap-5 lg:grid-cols-4">
+        {products.map((product) => (
+          <ProductCard
+            key={product.id}
+            product={product}
+            onSelect={onSelectProduct}
+            onQuickAdd={onQuickAdd}
+            isFavorite={favorites.includes(product.id)}
+            onToggleFavorite={onToggleFavorite}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative">
+      {canScrollLeft ? (
+        <button
+          type="button"
+          onClick={() => scrollByDir("left")}
+          className="absolute left-0 top-1/2 z-20 hidden h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#EEE7DC] bg-white text-[#191919] shadow-md transition hover:border-[#FF5A1F]/40 hover:text-[#FF5A1F] sm:flex"
+          aria-label="Scroll products left"
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+      ) : null}
+      {canScrollRight ? (
+        <button
+          type="button"
+          onClick={() => scrollByDir("right")}
+          className="absolute right-0 top-1/2 z-20 hidden h-11 w-11 translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#EEE7DC] bg-white text-[#191919] shadow-md transition hover:border-[#FF5A1F]/40 hover:text-[#FF5A1F] sm:flex"
+          aria-label="Scroll products right"
+        >
+          <ChevronRight className="h-5 w-5" />
+        </button>
+      ) : null}
+
+      <div className="mb-2 flex items-center justify-end gap-2 sm:hidden">
+        <button
+          type="button"
+          onClick={() => scrollByDir("left")}
+          disabled={!canScrollLeft}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#EEE7DC] bg-white text-[#191919] shadow-sm disabled:opacity-35"
+          aria-label="Scroll products left"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => scrollByDir("right")}
+          disabled={!canScrollRight}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#EEE7DC] bg-white text-[#191919] shadow-sm disabled:opacity-35"
+          aria-label="Scroll products right"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div
+        ref={scrollerRef}
+        className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-2 [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-4 md:gap-5 [&::-webkit-scrollbar]:hidden"
+      >
+        {products.map((product) => (
+          <div
+            key={product.id}
+            className="w-[min(78vw,280px)] shrink-0 snap-start sm:w-[calc((100%-1rem)/2)] md:w-[calc((100%-2.5rem)/3)] lg:w-[calc((100%-3.75rem)/4)]"
+          >
+            <ProductCard
+              product={product}
+              onSelect={onSelectProduct}
+              onQuickAdd={onQuickAdd}
+              isFavorite={favorites.includes(product.id)}
+              onToggleFavorite={onToggleFavorite}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 const MenuSection = ({
   products,
   categories: categoriesProp,
@@ -438,85 +582,131 @@ const MenuSection = ({
                       emoji: tag.emoji || ""
                     }
               );
+              const featuredTag = tagPreview.find((tag) =>
+                String(tag.key || tag.label || "")
+                  .toLowerCase()
+                  .includes("featured")
+              );
+              const otherTags = tagPreview
+                .filter((tag) => tag !== featuredTag)
+                .slice(0, 2);
+
               return (
                 <section
                   key={category.id}
                   id={`menu-category-${category.id}`}
                   className="scroll-mt-28"
                 >
-                  <div className="mb-5 overflow-hidden rounded-2xl border border-[#EEE7DC] bg-white shadow-soft-card sm:mb-6 sm:rounded-3xl">
-                    <div className="grid grid-cols-1 md:grid-cols-2">
-                      <div
-                        className={`relative aspect-[16/10] bg-[#FFF4ED] md:aspect-auto md:min-h-[260px] lg:min-h-[300px] ${
-                          imageLeft ? "md:order-1" : "md:order-2"
-                        }`}
-                      >
-                        {category.image ? (
-                          <img
-                            src={category.image}
-                            alt={category.name}
-                            referrerPolicy="no-referrer"
-                            className="absolute inset-0 h-full w-full object-cover"
-                            onError={(event) => {
-                              if (!event.currentTarget.src.endsWith(heroMealImg.src)) {
-                                event.currentTarget.src = heroMealImg.src;
-                              }
-                            }}
-                          />
-                        ) : (
-                          <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#FF5A1F] to-[#E51B23]">
-                            <Utensils className="h-12 w-12 text-white/90 sm:h-14 sm:w-14" />
-                          </div>
-                        )}
+                  <div className="relative mb-5 overflow-hidden rounded-[22px] border border-[#F0E4D8] bg-[#FFF9F5] shadow-[0_10px_30px_rgba(25,25,25,0.06)] sm:mb-6 sm:rounded-[28px]">
+                    <div
+                      className="pointer-events-none absolute -left-16 -top-20 h-56 w-56 rounded-full bg-[#FFE8D6]/70"
+                      aria-hidden
+                    />
+                    <div
+                      className="pointer-events-none absolute -bottom-24 -right-16 h-64 w-64 rounded-full bg-[#FFDCC4]/55"
+                      aria-hidden
+                    />
+
+                    <div
+                      className={`relative grid grid-cols-1 items-center gap-5 p-4 sm:gap-6 sm:p-5 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.15fr)] md:gap-0 md:p-6 lg:p-7 ${
+                        imageLeft ? "" : "md:[&>*:first-child]:order-2 md:[&>*:last-child]:order-1"
+                      }`}
+                    >
+                      <div className="relative flex items-center justify-center py-2 md:py-1">
+                        <div className="absolute left-[12%] top-[10%] hidden flex-col gap-1.5 sm:flex" aria-hidden>
+                          <span className="h-0.5 w-5 -rotate-[28deg] rounded-full bg-[#FF5A1F]/80" />
+                          <span className="h-0.5 w-4 -rotate-[28deg] rounded-full bg-[#FF5A1F]/55" />
+                          <span className="h-0.5 w-3 -rotate-[28deg] rounded-full bg-[#FF5A1F]/35" />
+                        </div>
+
+                        <div className="relative h-[190px] w-[190px] sm:h-[220px] sm:w-[220px] md:h-[240px] md:w-[240px] lg:h-[260px] lg:w-[260px]">
+                          <div className="absolute inset-0 rounded-full bg-white shadow-[0_18px_40px_rgba(255,90,31,0.16)] ring-1 ring-[#FF5A1F]/10" />
+                          {category.image ? (
+                            <img
+                              src={category.image}
+                              alt={category.name}
+                              referrerPolicy="no-referrer"
+                              decoding="async"
+                              className="absolute inset-[6%] h-[88%] w-[88%] rounded-full object-cover object-center"
+                              onError={(event) => {
+                                if (!event.currentTarget.src.endsWith(heroMealImg.src)) {
+                                  event.currentTarget.src = heroMealImg.src;
+                                }
+                              }}
+                            />
+                          ) : (
+                            <div className="absolute inset-[6%] flex h-[88%] w-[88%] items-center justify-center rounded-full bg-gradient-to-br from-[#FF5A1F] to-[#E51B23]">
+                              <Utensils className="h-12 w-12 text-white/90" />
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       <div
-                        className={`flex flex-col justify-center gap-3 p-5 sm:gap-4 sm:p-6 lg:p-8 ${
-                          imageLeft ? "md:order-2" : "md:order-1"
+                        className={`flex flex-col justify-center gap-3 px-1 pb-1 sm:gap-3.5 sm:px-2 md:px-8 lg:px-10 ${
+                          imageLeft
+                            ? "md:border-l md:border-[#F0E4D8]"
+                            : "md:border-r md:border-[#F0E4D8]"
                         }`}
                       >
-                        <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#FF5A1F] sm:text-xs">
+                        <span className="inline-flex w-fit items-center rounded-md bg-[#FF5A1F] px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.14em] text-white sm:text-[11px]">
                           Category
-                        </p>
-                        <h3 className="font-['Outfit'] text-2xl font-black uppercase tracking-wide text-[#191919] sm:text-3xl lg:text-4xl">
-                          {category.name}
-                        </h3>
-                        <p className="max-w-md text-sm leading-relaxed text-[#777777] break-words [overflow-wrap:anywhere] sm:text-[15px]">
-                          {category.description?.trim() ||
-                            `Explore our ${category.name} selection.`}
-                        </p>
+                        </span>
 
-                        {tagPreview.length > 0 ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {tagPreview.map((tag) => (
-                              <span
-                                key={tag.key || tag.label}
-                                className="inline-flex items-center gap-1 rounded-full border border-[#FF5A1F]/20 bg-[#FFF4ED] px-2.5 py-1 text-[10px] font-bold text-[#C94312]"
-                              >
-                                {tag.emoji ? <span>{tag.emoji}</span> : null}
-                                <span>{tag.label || tag.key}</span>
-                              </span>
-                            ))}
+                        <div className="space-y-1.5">
+                          <h3 className="font-['Outfit'] text-[26px] font-black uppercase leading-tight tracking-wide text-[#191919] sm:text-3xl lg:text-[40px]">
+                            {category.name}
+                          </h3>
+                          <p className="max-w-md text-sm leading-relaxed text-[#777777] break-words [overflow-wrap:anywhere] sm:text-[15px]">
+                            {category.description?.trim() ||
+                              `Explore our ${category.name} selection.`}
+                          </p>
+                        </div>
+
+                        {(category.isFeatured || featuredTag) ? (
+                          <div className="inline-flex w-fit items-center gap-1.5 rounded-full bg-[#FFF0E5] px-2.5 py-1 text-[11px] font-bold text-[#FF5A1F]">
+                            <Star className="h-3.5 w-3.5 fill-current" />
+                            <span>{featuredTag?.label || "Featured"}</span>
+                          </div>
+                        ) : otherTags[0] ? (
+                          <div className="inline-flex w-fit items-center gap-1.5 rounded-full bg-[#FFF0E5] px-2.5 py-1 text-[11px] font-bold text-[#FF5A1F]">
+                            {otherTags[0].emoji ? <span>{otherTags[0].emoji}</span> : null}
+                            <span>{otherTags[0].label || otherTags[0].key}</span>
                           </div>
                         ) : null}
 
                         <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <span className="inline-flex items-center rounded-full bg-[#FF5A1F] px-3 py-1.5 text-[11px] font-black text-white">
+                          <span className="inline-flex items-center rounded-full bg-[#FF5A1F] px-3.5 py-1.5 text-[11px] font-black text-white shadow-sm shadow-[#FF5A1F]/25">
                             {categoryProducts.length} item
                             {categoryProducts.length === 1 ? "" : "s"}
                           </span>
-                          {category.isFeatured ? (
-                            <span className="inline-flex items-center rounded-full bg-amber-100 px-3 py-1.5 text-[11px] font-black text-amber-700">
+                          {(category.isFeatured || featuredTag) ? (
+                            <span className="inline-flex items-center rounded-full bg-[#FFE8D6] px-3.5 py-1.5 text-[11px] font-black text-[#C94312]">
                               Featured
                             </span>
                           ) : null}
+                          {otherTags.map((tag) => (
+                            <span
+                              key={tag.key || tag.label}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#FFF0E5] px-3 py-1.5 text-[11px] font-bold text-[#C94312]"
+                            >
+                              {tag.emoji ? <span>{tag.emoji}</span> : null}
+                              <span>{tag.label || tag.key}</span>
+                            </span>
+                          ))}
                         </div>
                       </div>
                     </div>
                   </div>
 
                   {categoryProducts.length > 0 ? (
-                    renderProductGrid(categoryProducts)
+                    <CategoryProductScroller
+                      products={categoryProducts}
+                      onSelectProduct={onSelectProduct}
+                      onQuickAdd={onQuickAdd}
+                      favorites={favorites}
+                      onToggleFavorite={onToggleFavorite}
+                    />
                   ) : (
                     <div className="rounded-2xl border border-dashed border-[#E9E2D8] bg-white/80 px-4 py-8 text-center sm:py-10">
                       <p className="text-sm font-semibold text-[#777777]">

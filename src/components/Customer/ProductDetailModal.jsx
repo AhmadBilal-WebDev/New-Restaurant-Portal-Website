@@ -46,7 +46,27 @@ function capitalizeDay(day) {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
 }
 
-function getProductAvailability(product) {
+function pickSchedule(product, variant) {
+  const variantDays = Array.isArray(variant?.availableDays)
+    ? variant.availableDays.map((day) => String(day).toLowerCase()).filter(Boolean)
+    : [];
+  const productDays = Array.isArray(product?.availableDays)
+    ? product.availableDays.map((day) => String(day).toLowerCase()).filter(Boolean)
+    : [];
+  const availableFrom =
+    String(variant?.availableFrom || "").trim() ||
+    String(product?.availableFrom || "").trim();
+  const availableTo =
+    String(variant?.availableTo || "").trim() ||
+    String(product?.availableTo || "").trim();
+  return {
+    availableDays: variantDays.length ? variantDays : productDays,
+    availableFrom,
+    availableTo
+  };
+}
+
+function getProductAvailability(product, variant) {
   if (!product) return { ok: false, reason: "Product unavailable." };
 
   const status = String(product.availabilityStatus || "").toLowerCase();
@@ -59,9 +79,12 @@ function getProductAvailability(product) {
     return { ok: false, reason: "This item is currently unavailable." };
   }
 
-  const days = Array.isArray(product.availableDays)
-    ? product.availableDays.map((day) => String(day).toLowerCase())
-    : [];
+  if (variant && variant.isActive === false) {
+    return { ok: false, reason: "This size is currently unavailable." };
+  }
+
+  const schedule = pickSchedule(product, variant);
+  const days = schedule.availableDays;
   if (days.length > 0) {
     const today = DAY_NAMES[new Date().getDay()];
     if (!days.includes(today)) {
@@ -73,8 +96,8 @@ function getProductAvailability(product) {
     }
   }
 
-  const fromMinutes = parseTimeToMinutes(product.availableFrom);
-  const toMinutes = parseTimeToMinutes(product.availableTo);
+  const fromMinutes = parseTimeToMinutes(schedule.availableFrom);
+  const toMinutes = parseTimeToMinutes(schedule.availableTo);
   if (fromMinutes != null && toMinutes != null) {
     const now = new Date();
     const current = now.getHours() * 60 + now.getMinutes();
@@ -85,7 +108,7 @@ function getProductAvailability(product) {
     if (!inWindow) {
       return {
         ok: false,
-        reason: `Available between ${product.availableFrom} – ${product.availableTo} only.`
+        reason: `Available between ${schedule.availableFrom} – ${schedule.availableTo} only.`
       };
     }
   }
@@ -237,7 +260,10 @@ const ProductDetailModal = ({
   const unitPrice = basePrice + addonSum + extraSum;
   const totalPrice = unitPrice * quantity;
 
-  const availability = useMemo(() => getProductAvailability(product), [product]);
+  const availability = useMemo(
+    () => getProductAvailability(product, selectedVariant),
+    [product, selectedVariant]
+  );
   const canAddToCart = availability.ok;
   const maxPerOrder = Math.max(0, Number(product?.maxPerOrder) || 0);
   const maxQuantity = maxPerOrder > 0 ? maxPerOrder : 99;
@@ -258,7 +284,18 @@ const ProductDetailModal = ({
   const ingredientNames = (product?.ingredients || [])
     .map((item) => (typeof item === "string" ? item : item?.name))
     .filter(Boolean);
-  const allergenText = (product?.allergens || []).filter(Boolean).join(", ");
+  const allergenList =
+    (selectedVariant?.allergens?.length
+      ? selectedVariant.allergens
+      : product?.allergens) || [];
+  const allergenText = allergenList.filter(Boolean).join(", ");
+  const recipeText =
+    String(selectedVariant?.recipe || "").trim() ||
+    String(product?.recipe || "").trim();
+  const notesText =
+    String(selectedVariant?.notes || "").trim() ||
+    String(product?.notes || "").trim();
+  const schedule = pickSchedule(product, selectedVariant);
   const tags = product?.displayTags?.length
     ? product.displayTags
     : [
@@ -877,7 +914,9 @@ const ProductDetailModal = ({
             {(prepMinutes > 0 ||
               calories > 0 ||
               allergenText ||
-              ingredientNames.length > 0) && (
+              ingredientNames.length > 0 ||
+              schedule.availableFrom ||
+              schedule.availableDays.length > 0) && (
               <div className="grid grid-cols-2 gap-2 rounded-2xl bg-[#F6F4F1] p-3 sm:grid-cols-4 sm:gap-1">
                 {prepMinutes > 0 ? (
                   <div className="flex flex-col items-center gap-1 px-1 py-2 text-center">
@@ -898,6 +937,17 @@ const ProductDetailModal = ({
                     </span>
                     <span className="text-[11px] font-extrabold text-[#14181F]">
                       {calories} kcal
+                    </span>
+                  </div>
+                ) : null}
+                {schedule.availableFrom && schedule.availableTo ? (
+                  <div className="flex flex-col items-center gap-1 px-1 py-2 text-center">
+                    <Clock className="h-4 w-4 text-[#FF5A1F]" />
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-[#9AA0A8]">
+                      Hours
+                    </span>
+                    <span className="text-[11px] font-extrabold text-[#14181F]">
+                      {schedule.availableFrom}–{schedule.availableTo}
                     </span>
                   </div>
                 ) : null}
@@ -926,6 +976,41 @@ const ProductDetailModal = ({
               </div>
             )}
 
+            {schedule.availableDays.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {schedule.availableDays.map((day) => (
+                  <span
+                    key={day}
+                    className="rounded-lg bg-[#FF5A1F]/10 px-2.5 py-1 text-[10px] font-bold capitalize text-[#FF5A1F]"
+                  >
+                    {String(day).slice(0, 3)}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
+            {recipeText ? (
+              <div className="rounded-2xl border border-[#EEE7DC] bg-[#FBF9F6] px-3.5 py-3">
+                <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#9AA0A8]">
+                  Recipe
+                </p>
+                <p className="mt-1 text-xs font-medium leading-relaxed text-[#5B616B]">
+                  {recipeText}
+                </p>
+              </div>
+            ) : null}
+
+            {notesText ? (
+              <div className="rounded-2xl border border-[#EEE7DC] bg-[#FBF9F6] px-3.5 py-3">
+                <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#9AA0A8]">
+                  Notes
+                </p>
+                <p className="mt-1 text-xs font-medium leading-relaxed text-[#5B616B]">
+                  {notesText}
+                </p>
+              </div>
+            ) : null}
+
             {/* Special instructions */}
             <div>
               <label
@@ -937,7 +1022,7 @@ const ProductDetailModal = ({
               <textarea
                 id="special-instructions"
                 rows={2}
-                placeholder={product.notes || "e.g. Extra napkins, sauce on the side..."}
+                placeholder="e.g. Extra napkins, sauce on the side..."
                 value={specialInstructions}
                 onChange={(e) => setSpecialInstructions(e.target.value)}
                 className="w-full rounded-2xl border border-[#ECE7E1] bg-[#FBF9F6] p-3 text-xs text-[#14181F] placeholder-[#B0B5BC] outline-none transition focus:border-[#FF5A1F] sm:text-sm"

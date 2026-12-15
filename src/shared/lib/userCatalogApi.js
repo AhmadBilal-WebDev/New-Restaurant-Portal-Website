@@ -184,6 +184,16 @@ function mapVariant(item, index) {
     sellingPrice: listPrice,
     calories: numberValue(row, ["calories"], 0) || undefined,
     preparationTime: numberValue(row, ["preparationTime"], 0) || undefined,
+    availableFrom: textValue(row, ["availableFrom"]),
+    availableTo: textValue(row, ["availableTo"]),
+    availableDays: Array.isArray(row.availableDays)
+      ? row.availableDays.map((day) => String(day).toLowerCase()).filter(Boolean)
+      : [],
+    recipe: textValue(row, ["recipe"]),
+    notes: textValue(row, ["notes"]),
+    allergens: Array.isArray(row.allergens)
+      ? row.allergens.map((item) => String(item || "").trim()).filter(Boolean)
+      : [],
     sku: textValue(row, ["sku"]),
     isActive: boolValue(row, ["isActive"], true),
     items
@@ -292,11 +302,11 @@ function mapUserProduct(row) {
   const ingredients = (Array.isArray(record.ingredients) ? record.ingredients : [])
     .map(mapIngredient)
     .filter(Boolean);
-  const allergens = Array.isArray(record.allergens)
+  let allergens = Array.isArray(record.allergens)
     ? record.allergens.map((item) => String(item || "").trim()).filter(Boolean)
     : [];
 
-  // Dual pricing: top-level (no variants) OR derive from primary variant
+  // Dual pricing: top-level (simple / empty variants) OR derive from primary variant
   let listPrice = numberValue(record, ["price", "sellingPrice", "listPrice", "amount"], 0);
   let discount = numberValue(record, ["discount", "discountPercent"], 0);
   let finalPrice = numberValue(record, ["finalPrice"], NaN);
@@ -305,12 +315,21 @@ function mapUserProduct(row) {
   let hasDiscountFlag = record.hasDiscount;
   let prep = numberValue(record, ["preparationTime"], 0);
   let calories = numberValue(record, ["calories"], 0);
+  let availableDays = Array.isArray(record.availableDays)
+    ? record.availableDays.map((day) => String(day).toLowerCase()).filter(Boolean)
+    : [];
+  let availableFrom = textValue(record, ["availableFrom"]);
+  let availableTo = textValue(record, ["availableTo"]);
+  let recipe = textValue(record, ["recipe"]);
+  let notes = textValue(record, ["notes"]);
 
   const topLevelSell = numberValue(record, ["price", "finalPrice"], 0);
   const primaryVariant =
     variants.find((variant) => variant.isActive !== false) || variants[0] || null;
+  const hasSizeVariants = Boolean(primaryVariant && variants.length > 0);
+
   // When API sends size variants without top-level price, derive card price from primary variant
-  if (primaryVariant && variants.length > 0 && topLevelSell <= 0) {
+  if (hasSizeVariants && topLevelSell <= 0) {
     listPrice =
       Number(primaryVariant.listPrice) ||
       Number(primaryVariant.originalPrice) ||
@@ -326,11 +345,33 @@ function mapUserProduct(row) {
     discountAmount =
       Number(primaryVariant.discountAmount) || Math.max(0, listPrice - finalPrice);
     hasDiscountFlag = primaryVariant.hasDiscount;
+  }
+
+  // Variant products may only expose schedule / recipe / allergens on each size
+  if (hasSizeVariants) {
     if (!prep && primaryVariant.preparationTime) {
       prep = Number(primaryVariant.preparationTime) || 0;
     }
     if (!calories && primaryVariant.calories) {
       calories = Number(primaryVariant.calories) || 0;
+    }
+    if (!availableDays.length && primaryVariant.availableDays?.length) {
+      availableDays = [...primaryVariant.availableDays];
+    }
+    if (!availableFrom && primaryVariant.availableFrom) {
+      availableFrom = primaryVariant.availableFrom;
+    }
+    if (!availableTo && primaryVariant.availableTo) {
+      availableTo = primaryVariant.availableTo;
+    }
+    if (!recipe && primaryVariant.recipe) {
+      recipe = primaryVariant.recipe;
+    }
+    if (!notes && primaryVariant.notes) {
+      notes = primaryVariant.notes;
+    }
+    if (!allergens.length && primaryVariant.allergens?.length) {
+      allergens = [...primaryVariant.allergens];
     }
   }
 
@@ -430,24 +471,23 @@ function mapUserProduct(row) {
     inStock,
     isActive,
     availabilityStatus,
-    availableDays: Array.isArray(record.availableDays)
-      ? record.availableDays.map((day) => String(day).toLowerCase())
-      : [],
-    availableFrom: textValue(record, ["availableFrom"]),
-    availableTo: textValue(record, ["availableTo"]),
+    availableDays,
+    availableFrom,
+    availableTo,
     calories: calories || void 0,
     prepTime: prep ? `${prep} mins` : "",
     preparationTime: prep,
     allergens,
     ingredients,
-    recipe: textValue(record, ["recipe"]),
-    notes: textValue(record, ["notes"]),
+    recipe,
+    notes,
     stockQuantity,
     variants,
     addons,
     extras,
     availableAddons: addons,
     availableExtras: extras,
+    hasSizeVariants,
     branches,
     branchName: branches.map((branch) => branch.name).filter(Boolean),
     branchId: branches[0]?.id || textValue(record, ["branchId"]),

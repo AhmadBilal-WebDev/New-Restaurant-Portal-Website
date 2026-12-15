@@ -74,16 +74,46 @@ const INPUT =
 const DISCOUNT_TYPES = [
   { value: "promo", label: "Promo" },
   { value: "seasonal", label: "Seasonal" },
-  { value: "flash", label: "Flash" }
+  { value: "flash", label: "Flash" },
+  { value: "festival", label: "Festival" },
+  { value: "happy_hour", label: "Happy hour" },
+  { value: "loyalty", label: "Loyalty" }
 ];
 
 function normalizeDiscountType(value) {
   const raw = String(value || "")
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/\s+/g, "_");
   if (!raw) return "promo";
   if (DISCOUNT_TYPES.some((item) => item.value === raw)) return raw;
   return raw;
+}
+
+function parseAllergensList(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item || "").trim()).filter(Boolean);
+  }
+  return String(value || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function normalizeAvailableDays(value, fallback = ALL_DAYS) {
+  if (!Array.isArray(value)) return [...fallback];
+  const days = value
+    .map((day) => String(day || "").toLowerCase().trim())
+    .filter(Boolean);
+  if (days.length === 0) return [...fallback];
+  return days;
+}
+
+function selectedAvailableDays(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((day) => String(day || "").toLowerCase().trim())
+    .filter(Boolean);
 }
 
 const emptyForm = {
@@ -121,13 +151,19 @@ const emptyForm = {
 const emptyVariant = () => ({
   name: "Regular",
   size: "Regular",
-  portion: "1 person",
+  portion: "1 serving",
   image: "",
   price: "",
   discount: "0",
   discountType: "promo",
   calories: "520",
   preparationTime: "15",
+  availableFrom: "11:00",
+  availableTo: "23:00",
+  availableDays: [...ALL_DAYS],
+  recipe: "",
+  notes: "",
+  allergens: "",
   sku: "",
   isActive: true
 });
@@ -521,22 +557,38 @@ function ProductCreatorCard({
 }
 
 function variantFromApi(v, productFallback = {}) {
+  const daysSource =
+    Array.isArray(v?.availableDays) && v.availableDays.length
+      ? v.availableDays
+      : productFallback.availableDays;
+  const allergensSource =
+    Array.isArray(v?.allergens) && v.allergens.length
+      ? v.allergens
+      : productFallback.allergens;
   return {
     name: String(v?.name || "Regular"),
     size: String(v?.size || v?.name || "Regular"),
-    portion: String(v?.portion || "1 person"),
+    portion: String(v?.portion || "1 serving"),
     image: String(v?.image || ""),
     price: String(v?.price ?? v?.listPrice ?? ""),
     discount: String(v?.discount ?? v?.discountPercent ?? 0),
     discountType: normalizeDiscountType(
       v?.discountType ?? productFallback.discountType ?? "promo"
     ),
-    calories: String(
-      v?.calories ?? productFallback.calories ?? ""
-    ),
+    calories: String(v?.calories ?? productFallback.calories ?? ""),
     preparationTime: String(
       v?.preparationTime ?? productFallback.preparationTime ?? ""
     ),
+    availableFrom: String(
+      v?.availableFrom || productFallback.availableFrom || "11:00"
+    ),
+    availableTo: String(v?.availableTo || productFallback.availableTo || "23:00"),
+    availableDays: normalizeAvailableDays(daysSource),
+    recipe: String(v?.recipe ?? productFallback.recipe ?? ""),
+    notes: String(v?.notes ?? productFallback.notes ?? ""),
+    allergens: Array.isArray(allergensSource)
+      ? allergensSource.join(", ")
+      : String(allergensSource || ""),
     sku: String(v?.sku || ""),
     isActive: v?.isActive !== false
   };
@@ -547,16 +599,24 @@ function payloadVariant(variant) {
   const priceRaw = String(variant.price ?? "").trim();
   const price = Number(priceRaw);
   if (!name || priceRaw === "" || !Number.isFinite(price) || price < 0) return null;
+  const days = selectedAvailableDays(variant.availableDays);
+  if (days.length === 0) return null;
   return {
     name,
     size: String(variant.size || variant.name || "").trim(),
-    portion: String(variant.portion || "1 person").trim(),
+    portion: String(variant.portion || "1 serving").trim(),
     image: String(variant.image || "").trim(),
     price,
     discount: Math.min(100, Math.max(0, Number(variant.discount) || 0)),
     discountType: normalizeDiscountType(variant.discountType),
     calories: Math.max(0, parseInt(variant.calories, 10) || 0),
     preparationTime: Math.max(0, parseInt(variant.preparationTime, 10) || 0),
+    availableFrom: String(variant.availableFrom || "11:00").trim() || "11:00",
+    availableTo: String(variant.availableTo || "23:00").trim() || "23:00",
+    availableDays: days,
+    recipe: String(variant.recipe || "").trim(),
+    notes: String(variant.notes || "").trim(),
+    allergens: parseAllergensList(variant.allergens),
     sku: String(variant.sku || "").trim(),
     isActive: variant.isActive !== false
   };
@@ -1141,7 +1201,13 @@ const ProductsPage = () => {
       variantFromApi(variant, {
         calories: p.calories,
         preparationTime: p.preparationTime,
-        discountType: p.discountType
+        discountType: p.discountType,
+        availableFrom: p.availableFrom,
+        availableTo: p.availableTo,
+        availableDays: p.availableDays,
+        recipe: p.recipe,
+        notes: p.notes,
+        allergens: p.allergens
       })
     );
     const hasVariants = apiVariants.length > 0;
@@ -1180,12 +1246,24 @@ const ProductsPage = () => {
         preparationTime: String(
           hasVariants ? primaryPrep : p.preparationTime ?? 15
         ),
-        recipe: p.recipe || "",
-        notes: p.notes || "",
-        allergens: (p.allergens || []).join(", "),
-        availableFrom: p.availableFrom || "11:00",
-        availableTo: p.availableTo || "23:00",
-        availableDays: p.availableDays?.length ? [...p.availableDays] : [...ALL_DAYS],
+        recipe: hasVariants
+          ? ""
+          : p.recipe || apiVariants[0]?.recipe || "",
+        notes: hasVariants ? "" : p.notes || apiVariants[0]?.notes || "",
+        allergens: hasVariants
+          ? ""
+          : Array.isArray(p.allergens)
+            ? p.allergens.join(", ")
+            : String(p.allergens || ""),
+        availableFrom: hasVariants
+          ? "11:00"
+          : p.availableFrom || apiVariants[0]?.availableFrom || "11:00",
+        availableTo: hasVariants
+          ? "23:00"
+          : p.availableTo || apiVariants[0]?.availableTo || "23:00",
+        availableDays: hasVariants
+          ? [...ALL_DAYS]
+          : normalizeAvailableDays(p.availableDays),
         availabilityStatus: p.availabilityStatus || "available",
         tags: [
           ...new Set([
@@ -1219,10 +1297,11 @@ const ProductsPage = () => {
   /**
    * POST /api/restaurant/catalog/products
    * PUT  /api/restaurant/catalog/products/:id
-   * Same body for create + update — two modes:
-   *  A) Simple: top-level price/discount/discountType/calories/preparationTime + variants: []
-   *  B) Variants: variants[] with price/discount/discountType/calories/preparationTime
-   * Addons include image; extras unchanged.
+   * Final dual payload:
+   *  A) Simple: top-level price/discount/discountType/calories/prep/availability/recipe/notes/allergens
+   *     — no variants key; branchId only when showAllBranches is false
+   *  B) Variants: variants[] carry price + availability/recipe/notes/allergens each
+   *     — no top-level price/availability/recipe/notes/allergens
    */
   const buildPayload = (override = {}) => {
     const fd = override.formData || formData;
@@ -1231,16 +1310,17 @@ const ProductsPage = () => {
     const addonList = override.addons ?? addons;
     const extraList = override.extras ?? extras;
     const allBranches = fd.showAllBranches === true;
-    // API still expects a context branch even when showAllBranches is true
     const selectedBranchName = String(fd.branchName || "").trim();
     const productBranchId =
       override.branchId ||
       editingProduct?.branchId ||
       editingProduct?.branches?.[0]?.id ||
       "";
-    const { branchId: resolvedBranchId, branchName: resolvedBranchName } =
-      resolveBranchContext(selectedBranchName, productBranchId);
-    const displayOrder = Math.max(1, parseInt(fd.sort, 10) || 1);
+    const { branchId: resolvedBranchId } = resolveBranchContext(
+      selectedBranchName,
+      productBranchId
+    );
+    const sort = Math.max(1, parseInt(fd.sort, 10) || 1);
     const tags = Array.from(new Set(fd.tags || []));
     const slug = fd.slug.trim() || slugifyProduct(fd.name) || fd.name.trim();
     const payloadVariants = (variantList || [])
@@ -1252,37 +1332,32 @@ const ProductsPage = () => {
     const payloadExtras = extraList
       .map(payloadExtraRow)
       .filter((extra) => Boolean(extra.name));
+
     const shared = {
       frontendDomainUrl: getFrontendDomainUrl(),
       showAllBranches: allBranches,
-      branchId: resolvedBranchId,
-      branchName: resolvedBranchName || selectedBranchName,
+      ...(allBranches
+        ? {}
+        : {
+            branchId: resolvedBranchId
+          }),
+      categoryId: fd.category,
       name: fd.name.trim(),
       slug,
       sku: fd.sku.trim(),
-      categoryId: fd.category,
       description: fd.description.trim(),
       image: fd.image.trim(),
-      tags,
-      addons: payloadAddons,
-      extras: payloadExtras,
       availabilityStatus: fd.availabilityStatus || "available",
-      availableDays: Array.isArray(fd.availableDays) ? [...fd.availableDays] : [],
-      availableFrom: fd.availableFrom || "11:00",
-      availableTo: fd.availableTo || "23:00",
-      recipe: fd.recipe.trim(),
-      allergens: String(fd.allergens || "")
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean),
-      notes: fd.notes.trim(),
       isFeatured: fd.isFeatured === true || tags.includes("featured"),
       isRecommended: fd.isRecommended === true || tags.includes("recommended"),
-      displayOrder,
-      isActive: fd.isActive !== false
+      isActive: fd.isActive !== false,
+      sort,
+      tags,
+      addons: payloadAddons,
+      extras: payloadExtras
     };
 
-    // Mode B — size variants (PUT/POST): no top-level price/discount/calories/prep
+    // Mode B — size variants own pricing + schedule + recipe
     if (pricingVariants) {
       return {
         ...shared,
@@ -1290,7 +1365,7 @@ const ProductsPage = () => {
       };
     }
 
-    // Mode A — simple product: top-level pricing + empty variants array
+    // Mode A — simple product (no variants key)
     return {
       ...shared,
       price: Number(fd.price) || 0,
@@ -1298,7 +1373,12 @@ const ProductsPage = () => {
       discountType: normalizeDiscountType(fd.discountType),
       calories: Math.max(0, parseInt(fd.calories, 10) || 0),
       preparationTime: Math.max(0, parseInt(fd.preparationTime, 10) || 0),
-      variants: []
+      availableFrom: fd.availableFrom || "11:00",
+      availableTo: fd.availableTo || "23:00",
+      availableDays: normalizeAvailableDays(fd.availableDays),
+      recipe: fd.recipe.trim(),
+      notes: fd.notes.trim(),
+      allergens: parseAllergensList(fd.allergens)
     };
   };
 
@@ -1384,7 +1464,18 @@ const ProductsPage = () => {
       if (payloadVariantsCheck.length === 0) {
         addToast(
           "Validation Error",
-          "Add at least one size variant with a name and price.",
+          "Add at least one size variant with name, price, and available days.",
+          "error"
+        );
+        return;
+      }
+      const missingDays = variants.some(
+        (variant) => selectedAvailableDays(variant.availableDays).length === 0
+      );
+      if (missingDays) {
+        addToast(
+          "Availability Required",
+          "Each size variant needs at least one available day.",
           "error"
         );
         return;
@@ -1393,15 +1484,15 @@ const ProductsPage = () => {
       addToast("Validation Error", "List price is required for simple pricing.", "error");
       return;
     }
-    if (!String(formData.branchName || "").trim()) {
-      addToast("Branch Required", "Select a branch context for this product.", "error");
+    if (!formData.showAllBranches && !String(formData.branchName || "").trim()) {
+      addToast("Branch Required", "Select a branch for this product.", "error");
       return;
     }
     const branchCheck = resolveBranchContext(
       formData.branchName,
       editingProduct?.branchId || editingProduct?.branches?.[0]?.id
     );
-    if (!branchCheck.branchId) {
+    if (!formData.showAllBranches && !branchCheck.branchId) {
       addToast(
         "Branch Required",
         "Could not resolve a valid branch id for the selected branch. Re-select the branch and try again.",
@@ -1409,7 +1500,7 @@ const ProductsPage = () => {
       );
       return;
     }
-    if (formData.availableDays.length === 0) {
+    if (!useVariants && formData.availableDays.length === 0) {
       addToast("Availability Required", "Select at least one available day.", "error");
       return;
     }
@@ -1428,7 +1519,7 @@ const ProductsPage = () => {
     }
     setSaving(true);
     const payload = buildPayload({
-      branchId: branchCheck.branchId
+      branchId: formData.showAllBranches ? undefined : branchCheck.branchId
     });
     const result = editingProduct
       ? await updateCatalogProduct(editingProduct.id, payload)
@@ -1578,6 +1669,12 @@ const ProductsPage = () => {
         seeded.discountType = normalizeDiscountType(formData.discountType);
         seeded.calories = String(formData.calories || "520");
         seeded.preparationTime = String(formData.preparationTime || "15");
+        seeded.availableFrom = formData.availableFrom || "11:00";
+        seeded.availableTo = formData.availableTo || "23:00";
+        seeded.availableDays = normalizeAvailableDays(formData.availableDays);
+        seeded.recipe = formData.recipe || "";
+        seeded.notes = formData.notes || "";
+        seeded.allergens = formData.allergens || "";
         return [seeded];
       });
       return;
@@ -1601,7 +1698,15 @@ const ProductsPage = () => {
         preparationTime:
           current.preparationTime !== ""
             ? current.preparationTime
-            : String(first?.preparationTime ?? current.preparationTime ?? "15")
+            : String(first?.preparationTime ?? current.preparationTime ?? "15"),
+        availableFrom: first?.availableFrom || current.availableFrom || "11:00",
+        availableTo: first?.availableTo || current.availableTo || "23:00",
+        availableDays: normalizeAvailableDays(
+          first?.availableDays?.length ? first.availableDays : current.availableDays
+        ),
+        recipe: first?.recipe || current.recipe || "",
+        notes: first?.notes || current.notes || "",
+        allergens: first?.allergens || current.allergens || ""
       };
     });
     setUseVariants(false);
@@ -2491,8 +2596,8 @@ const ProductsPage = () => {
                 ) : (
                   <div className="space-y-4">
                     <p className="text-[11px] text-[var(--admin-faint,#737373)]">
-                      Each card is a sellable size with its own list price and discount. Top-level
-                      price is not sent when using variants.
+                      Each size owns its price, discount, schedule, recipe, notes and allergens.
+                      Product-level price / hours are not sent in this mode.
                     </p>
                     {variants.map((variant, variantIndex) => {
                       const list = Number(variant.price) || 0;
@@ -2677,6 +2782,94 @@ const ProductsPage = () => {
                             frontendDomainUrl={getFrontendDomainUrl()}
                             onError={(message) => addToast("Upload Failed", message, "error")}
                           />
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Available from
+                              <input
+                                type="time"
+                                value={variant.availableFrom || "11:00"}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "availableFrom", e.target.value)
+                                }
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Available to
+                              <input
+                                type="time"
+                                value={variant.availableTo || "23:00"}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "availableTo", e.target.value)
+                                }
+                                className={INPUT}
+                              />
+                            </label>
+                          </div>
+                          <div>
+                            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
+                              Available days
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {ALL_DAYS.map((day) => {
+                                const selected = (variant.availableDays || []).includes(day);
+                                return (
+                                  <button
+                                    key={`${variantIndex}-${day}`}
+                                    type="button"
+                                    onClick={() =>
+                                      updateVariantAt(
+                                        variantIndex,
+                                        "availableDays",
+                                        selected
+                                          ? (variant.availableDays || []).filter((d) => d !== day)
+                                          : [...(variant.availableDays || []), day]
+                                      )
+                                    }
+                                    className={`${chipClass(selected)} capitalize`}
+                                  >
+                                    {selected && <Check className="h-3 w-3" />}
+                                    {day.slice(0, 3)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                          <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                            Recipe
+                            <textarea
+                              rows={2}
+                              value={variant.recipe || ""}
+                              onChange={(e) =>
+                                updateVariantAt(variantIndex, "recipe", e.target.value)
+                              }
+                              placeholder="Step-by-step recipe for this size"
+                              className={INPUT}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                            Notes
+                            <textarea
+                              rows={2}
+                              value={variant.notes || ""}
+                              onChange={(e) =>
+                                updateVariantAt(variantIndex, "notes", e.target.value)
+                              }
+                              placeholder="Kitchen / packing notes"
+                              className={INPUT}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                            Allergens (comma-separated)
+                            <input
+                              value={variant.allergens || ""}
+                              onChange={(e) =>
+                                updateVariantAt(variantIndex, "allergens", e.target.value)
+                              }
+                              placeholder="gluten, dairy, soy"
+                              className={INPUT}
+                            />
+                          </label>
                         </div>
                       );
                     })}
@@ -2727,50 +2920,66 @@ const ProductsPage = () => {
               ) : null}
 
               <section className="space-y-4 border-t border-[var(--admin-border,#292D35)] pt-5">
-                <SectionHeader kicker="Availability" title="Days, hours & status" isLight={isLight} />
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                    From
-                    <input
-                      type="time"
-                      value={formData.availableFrom}
-                      onChange={(e) => setFormData({ ...formData, availableFrom: e.target.value })}
-                      className={INPUT}
-                    />
-                  </label>
-                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                    To
-                    <input
-                      type="time"
-                      value={formData.availableTo}
-                      onChange={(e) => setFormData({ ...formData, availableTo: e.target.value })}
-                      className={INPUT}
-                    />
-                  </label>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {ALL_DAYS.map((day) => {
-                    const selected = formData.availableDays.includes(day);
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() =>
-                          setFormData((current) => ({
-                            ...current,
-                            availableDays: selected
-                              ? current.availableDays.filter((d) => d !== day)
-                              : [...current.availableDays, day]
-                          }))
-                        }
-                        className={`${chipClass(selected)} capitalize`}
-                      >
-                        {selected && <Check className="h-3 w-3" />}
-                        {day.slice(0, 3)}
-                      </button>
-                    );
-                  })}
-                </div>
+                <SectionHeader
+                  kicker="Availability"
+                  title={useVariants ? "Product status" : "Days, hours & status"}
+                  isLight={isLight}
+                />
+                {!useVariants ? (
+                  <>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        From
+                        <input
+                          type="time"
+                          value={formData.availableFrom}
+                          onChange={(e) =>
+                            setFormData({ ...formData, availableFrom: e.target.value })
+                          }
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        To
+                        <input
+                          type="time"
+                          value={formData.availableTo}
+                          onChange={(e) =>
+                            setFormData({ ...formData, availableTo: e.target.value })
+                          }
+                          className={INPUT}
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {ALL_DAYS.map((day) => {
+                        const selected = formData.availableDays.includes(day);
+                        return (
+                          <button
+                            key={day}
+                            type="button"
+                            onClick={() =>
+                              setFormData((current) => ({
+                                ...current,
+                                availableDays: selected
+                                  ? current.availableDays.filter((d) => d !== day)
+                                  : [...current.availableDays, day]
+                              }))
+                            }
+                            className={`${chipClass(selected)} capitalize`}
+                          >
+                            {selected && <Check className="h-3 w-3" />}
+                            {day.slice(0, 3)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-[var(--admin-faint,#737373)]">
+                    Hours and days are set on each size variant above.
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-2">
                   {[
                     ["available", "Available"],
@@ -2790,35 +2999,37 @@ const ProductsPage = () => {
                 </div>
               </section>
 
-              <section className="space-y-3 border-t border-[var(--admin-border,#292D35)] pt-5">
-                <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                  Recipe
-                  <textarea
-                    rows={2}
-                    value={formData.recipe}
-                    onChange={(e) => setFormData({ ...formData, recipe: e.target.value })}
-                    className={INPUT}
-                  />
-                </label>
-                <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                  Notes
-                  <textarea
-                    rows={2}
-                    value={formData.notes}
-                    onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                    className={INPUT}
-                  />
-                </label>
-                <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                  Allergens (comma-separated)
-                  <input
-                    value={formData.allergens}
-                    onChange={(e) => setFormData({ ...formData, allergens: e.target.value })}
-                    placeholder="gluten, dairy"
-                    className={INPUT}
-                  />
-                </label>
-              </section>
+              {!useVariants ? (
+                <section className="space-y-3 border-t border-[var(--admin-border,#292D35)] pt-5">
+                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                    Recipe
+                    <textarea
+                      rows={2}
+                      value={formData.recipe}
+                      onChange={(e) => setFormData({ ...formData, recipe: e.target.value })}
+                      className={INPUT}
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                    Notes
+                    <textarea
+                      rows={2}
+                      value={formData.notes}
+                      onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                      className={INPUT}
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                    Allergens (comma-separated)
+                    <input
+                      value={formData.allergens}
+                      onChange={(e) => setFormData({ ...formData, allergens: e.target.value })}
+                      placeholder="gluten, dairy"
+                      className={INPUT}
+                    />
+                  </label>
+                </section>
+              ) : null}
 
               <section className="space-y-3 border-t border-[var(--admin-border,#292D35)] pt-5">
                 <div className="flex items-center justify-between gap-2">

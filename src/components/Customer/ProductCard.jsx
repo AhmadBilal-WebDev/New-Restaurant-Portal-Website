@@ -83,10 +83,17 @@ const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavori
     Number(product.originalPrice || product.listPrice || 0) > sell
       ? Number(product.originalPrice || product.listPrice)
       : null;
-  const prepLabel =
-    product.prepTime ||
-    (product.preparationTime ? `${product.preparationTime} mins` : "");
   const variants = (product.variants || []).filter((v) => v.isActive !== false);
+  const primaryVariant = variants[0] || null;
+  const prepMinutes =
+    Number(product.preparationTime) ||
+    Number(primaryVariant?.preparationTime) ||
+    (typeof product.prepTime === "string"
+      ? Number.parseInt(product.prepTime, 10) || 0
+      : 0);
+  const prepLabel = prepMinutes > 0 ? `${prepMinutes} mins` : product.prepTime || "";
+  const calories =
+    Number(product.calories) || Number(primaryVariant?.calories) || 0;
   const addons = (product.availableAddons || product.addons || []).filter(
     (a) => a.isActive !== false
   );
@@ -96,14 +103,22 @@ const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavori
   const hasVariants = variants.length > 0;
   const opensCustomize =
     hasVariants || product.isDeal === true || addons.length > 0 || extras.length > 0;
-  const allergens = (product.allergens || [])
+  const allergens = (
+    product.allergens?.length
+      ? product.allergens
+      : primaryVariant?.allergens || []
+  )
     .map((item) => String(item || "").trim())
     .filter(Boolean);
   const badge = statusBadge(product);
+  const availableFrom =
+    String(product.availableFrom || "").trim() ||
+    String(primaryVariant?.availableFrom || "").trim();
+  const availableTo =
+    String(product.availableTo || "").trim() ||
+    String(primaryVariant?.availableTo || "").trim();
   const timeWindow =
-    product.availableFrom && product.availableTo
-      ? `${product.availableFrom}–${product.availableTo}`
-      : "";
+    availableFrom && availableTo ? `${availableFrom}–${availableTo}` : "";
 
   const handleAction = (e) => {
     e.stopPropagation();
@@ -169,10 +184,10 @@ const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavori
               {prepLabel}
             </span>
           ) : null}
-          {product.calories ? (
+          {calories > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-1 text-[10px] font-semibold text-white backdrop-blur-sm">
               <Flame className="h-3 w-3 text-[#F5B82E]" />
-              {product.calories} kcal
+              {calories} kcal
             </span>
           ) : null}
         </div>

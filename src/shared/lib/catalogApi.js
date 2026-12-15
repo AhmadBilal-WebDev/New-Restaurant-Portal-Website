@@ -431,7 +431,7 @@ function mapVariant(row, index = 0) {
     image: textValue(record, ["image", "imageUrl"]),
     price,
     discount,
-    discountType: textValue(record, ["discountType"]) || "promo",
+    discountType: textValue(record, ["discountType"]) || "",
     finalPrice,
     hasDiscount,
     discountAmount: numberValue(
@@ -442,6 +442,12 @@ function mapVariant(row, index = 0) {
     discountPercent: numberValue(record, ["discountPercent"], discount),
     calories: numberValue(record, ["calories"], 0) || undefined,
     preparationTime: numberValue(record, ["preparationTime"], 0) || undefined,
+    availableFrom: textValue(record, ["availableFrom"]),
+    availableTo: textValue(record, ["availableTo"]),
+    availableDays: stringArray(record.availableDays),
+    recipe: textValue(record, ["recipe"]),
+    notes: textValue(record, ["notes"]),
+    allergens: stringArray(record.allergens),
     sku: textValue(record, ["sku"]),
     isActive: boolValue(record, ["isActive", "active"], true),
     items,
@@ -623,6 +629,13 @@ function mapProduct(row) {
   );
   const displayOrder = numberValue(record, ["displayOrder", "sort", "order"], 0);
   const image = textValue(record, ["image", "img", "imageUrl", "photo"]);
+  const topRecipe = textValue(record, ["recipe"]);
+  const topNotes = textValue(record, ["notes"]);
+  const topAllergens = stringArray(record.allergens);
+  const topDays = stringArray(record.availableDays);
+  const topFrom = textValue(record, ["availableFrom"]);
+  const topTo = textValue(record, ["availableTo"]);
+  const hasSizeVariants = Boolean(primaryVariant && variants.length > 0);
   return {
     id,
     merchantId: textValue(record, ["merchantId", "merchant_id", "ownerId"]),
@@ -648,7 +661,7 @@ function mapProduct(row) {
     discountType:
       textValue(record, ["discountType"]) ||
       primaryVariant?.discountType ||
-      "promo",
+      "",
     discountPercent,
     discountAmount,
     hasDiscount,
@@ -677,13 +690,23 @@ function mapProduct(row) {
     discountPrice,
     tax: numberValue(record, ["tax"], 0),
     stockQuantity: numberValue(record, ["stockQuantity"], 0),
-    recipe: textValue(record, ["recipe"]),
-    notes: textValue(record, ["notes"]),
-    allergens: stringArray(record.allergens),
-    availableDays: stringArray(record.availableDays),
-    availableFrom: textValue(record, ["availableFrom"]),
-    availableTo: textValue(record, ["availableTo"]),
+    recipe: topRecipe || (hasSizeVariants ? primaryVariant?.recipe || "" : ""),
+    notes: topNotes || (hasSizeVariants ? primaryVariant?.notes || "" : ""),
+    allergens: topAllergens.length
+      ? topAllergens
+      : hasSizeVariants
+        ? primaryVariant?.allergens || []
+        : [],
+    availableDays: topDays.length
+      ? topDays
+      : hasSizeVariants
+        ? primaryVariant?.availableDays || []
+        : [],
+    availableFrom:
+      topFrom || (hasSizeVariants ? primaryVariant?.availableFrom || "" : ""),
+    availableTo: topTo || (hasSizeVariants ? primaryVariant?.availableTo || "" : ""),
     preparationTime: prep,
+    hasSizeVariants,
     variants,
     addons,
     extras,
