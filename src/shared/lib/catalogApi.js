@@ -320,8 +320,9 @@ function mapCategory(row) {
   const branchName =
     primaryBranch?.name ||
     textValue(record, ["branchName"]) ||
-    textValue(record, ["branchId"]);
-  const branchId = primaryBranch?.id || textValue(record, ["branchId"]) || branchName;
+    "";
+  const rawBranchId = primaryBranch?.id || textValue(record, ["branchId"]) || "";
+  const branchId = /^[a-fA-F0-9]{24}$/.test(rawBranchId) ? rawBranchId : "";
   const tagDetails = mapTagDetails(record.tags);
   const tags = normalizeCategoryTags(
     tagDetails.length ? tagDetails.map((tag) => tag.key) : stringArray(record.tags)
@@ -380,35 +381,71 @@ function computeFinalPrice(price, discountPercent) {
   return Math.round(base * (1 - pct / 100) * 100) / 100;
 }
 
+function mapVariantItem(row, index = 0) {
+  const record = asRecord(row);
+  if (!record) return null;
+  const name = textValue(record, ["name", "title"]);
+  if (!name) return null;
+  const quantity = Math.max(1, numberValue(record, ["quantity", "qty"], 1));
+  const price = numberValue(record, ["price"], 0);
+  const id = textValue(record, ["id", "_id"]);
+  return {
+    ...(id ? { id } : {}),
+    name,
+    quantity,
+    price,
+    image: textValue(record, ["image", "imageUrl"])
+  };
+}
+
 function mapVariant(row, index = 0) {
   const record = asRecord(row);
   if (!record) return null;
   const name = textValue(record, ["name", "title", "size"]);
   if (!name) return null;
-  const price = numberValue(record, ["price", "sellingPrice"], 0);
+  const items = (Array.isArray(record.items) ? record.items : [])
+    .map((item, itemIndex) => mapVariantItem(item, itemIndex))
+    .filter(Boolean);
+  const itemsSubtotal = items.reduce(
+    (sum, item) => sum + (Number(item.quantity) || 0) * (Number(item.price) || 0),
+    0
+  );
+  const legacyPrice = numberValue(record, ["price", "sellingPrice"], 0);
+  const price = itemsSubtotal > 0 ? itemsSubtotal : legacyPrice;
   const discount = numberValue(record, ["discount", "discountPercent"], 0);
   const finalPrice = numberValue(
     record,
     ["finalPrice"],
     computeFinalPrice(price, discount)
   );
+  const hasDiscount = boolValue(
+    record,
+    ["hasDiscount"],
+    discount > 0 && finalPrice < price
+  );
   return {
     id: textValue(record, ["id", "_id"]) || `variant-${index}`,
     name,
     size: textValue(record, ["size"]) || name,
     portion: textValue(record, ["portion"]) || "1",
+    image: textValue(record, ["image", "imageUrl"]),
     price,
     discount,
+    discountType: textValue(record, ["discountType"]) || "promo",
     finalPrice,
-    hasDiscount: boolValue(record, ["hasDiscount"], discount > 0),
+    hasDiscount,
     discountAmount: numberValue(
       record,
       ["discountAmount"],
       Math.max(0, price - finalPrice)
     ),
     discountPercent: numberValue(record, ["discountPercent"], discount),
+    calories: numberValue(record, ["calories"], 0) || undefined,
+    preparationTime: numberValue(record, ["preparationTime"], 0) || undefined,
     sku: textValue(record, ["sku"]),
-    isActive: boolValue(record, ["isActive", "active"], true)
+    isActive: boolValue(record, ["isActive", "active"], true),
+    items,
+    ...(itemsSubtotal > 0 ? { itemsSubtotal } : {})
   };
 }
 
@@ -421,6 +458,33 @@ function mapAddon(row, index = 0) {
     id: textValue(record, ["id", "_id"]) || `addon-${index}`,
     name,
     price: numberValue(record, ["price"], 0),
+    unit: textValue(record, ["unit"]) || "pc",
+    unitQuantity: numberValue(record, ["unitQuantity", "unitQty"], 1),
+    isActive: boolValue(record, ["isActive", "active"], true),
+    isRequired: boolValue(record, ["isRequired", "required"], false),
+    maxQuantity: numberValue(record, ["maxQuantity", "maxQty"], 0) || undefined,
+    image: textValue(record, ["image", "imageUrl"]) || void 0
+  };
+}
+
+function mapExtra(row, index = 0) {
+  const record = asRecord(row);
+  if (!record) return null;
+  const name = textValue(record, ["name", "title"]);
+  if (!name) return null;
+  const unitQuantity = numberValue(
+    record,
+    ["unitQuantity", "unitQty", "quantity", "qty", "size", "volume", "amount"],
+    1
+  );
+  return {
+    id: textValue(record, ["id", "_id"]) || `extra-${index}`,
+    name,
+    price: numberValue(record, ["price"], 0),
+    image: textValue(record, ["image", "imageUrl"]),
+    description: textValue(record, ["description", "desc"]),
+    unit: textValue(record, ["unit", "unitType", "uom", "measure"]) || "pc",
+    unitQuantity: unitQuantity > 0 ? unitQuantity : 1,
     isActive: boolValue(record, ["isActive", "active"], true),
     isRequired: boolValue(record, ["isRequired", "required"], false),
     maxQuantity: numberValue(record, ["maxQuantity", "maxQty"], 0) || undefined
@@ -449,28 +513,8 @@ function mapProduct(row) {
   const tags = tagDetails.length
     ? tagDetails.map((tag) => tag.key)
     : stringArray(record.tags);
-  const calories = numberValue(record, ["calories"], 0);
-  const prep = numberValue(record, ["preparationTime"], 0);
-  const price = numberValue(record, ["price", "sellingPrice", "amount", "salePrice"], 0);
-  const discount = numberValue(record, ["discount", "discountPercent"], 0);
-  const finalPrice = numberValue(
-    record,
-    ["finalPrice"],
-    computeFinalPrice(price, discount)
-  );
-  const hasDiscount = boolValue(record, ["hasDiscount"], discount > 0 && finalPrice < price);
-  const discountAmount = numberValue(
-    record,
-    ["discountAmount"],
-    Math.max(0, price - finalPrice)
-  );
-  const discountPercent = numberValue(record, ["discountPercent"], discount);
-  // Legacy absolute discount price (older UIs / storefront helpers)
-  const discountPrice = numberValue(
-    record,
-    ["discountPrice"],
-    hasDiscount ? finalPrice : 0
-  );
+  let calories = numberValue(record, ["calories"], 0);
+  let prep = numberValue(record, ["preparationTime"], 0);
   const branches = mapBranchList(
     record.branch ?? record.branches ?? record.branchName
   );
@@ -480,8 +524,11 @@ function mapProduct(row) {
     (Array.isArray(record.branchName)
       ? String(record.branchName[0] || "").trim()
       : textValue(record, ["branchName", "branch"]));
-  const branchId =
+  const rawProductBranchId =
     primaryBranch?.id || textValue(record, ["branchId"]) || "";
+  const branchId = /^[a-fA-F0-9]{24}$/.test(rawProductBranchId)
+    ? rawProductBranchId
+    : "";
   const showAllBranches = boolValue(record, ["showAllBranches"], false);
   const categoryRecord = asRecord(record.category);
   const categoryId =
@@ -491,6 +538,58 @@ function mapProduct(row) {
   const categoryName =
     (categoryRecord && textValue(categoryRecord, ["name", "title"])) ||
     textValue(record, ["categoryName"]);
+  const variants = (Array.isArray(record.variants) ? record.variants : [])
+    .map((item, index) => mapVariant(item, index))
+    .filter(Boolean);
+  const topLevelPrice = numberValue(
+    record,
+    ["price", "sellingPrice", "amount", "salePrice"],
+    0
+  );
+  let price = topLevelPrice;
+  let discount = numberValue(record, ["discount", "discountPercent"], 0);
+  let finalPrice = numberValue(record, ["finalPrice"], NaN);
+  const primaryVariant =
+    variants.find((variant) => variant.isActive !== false) || variants[0] || null;
+  // Dual shape: simple products use top-level price; variant products omit it
+  if (primaryVariant && variants.length > 0 && topLevelPrice <= 0) {
+    price =
+      Number(primaryVariant.price) ||
+      Number(primaryVariant.listPrice) ||
+      Number(primaryVariant.finalPrice) ||
+      0;
+    discount = Number(
+      primaryVariant.discount ?? primaryVariant.discountPercent ?? 0
+    );
+    finalPrice =
+      Number(primaryVariant.finalPrice) ||
+      computeFinalPrice(price, discount);
+    if (!calories && primaryVariant.calories) {
+      calories = Number(primaryVariant.calories) || 0;
+    }
+    if (!prep && primaryVariant.preparationTime) {
+      prep = Number(primaryVariant.preparationTime) || 0;
+    }
+  }
+  if (!Number.isFinite(finalPrice) || finalPrice < 0) {
+    finalPrice = computeFinalPrice(price, discount);
+  }
+  const hasDiscount = boolValue(
+    record,
+    ["hasDiscount"],
+    discount > 0 && finalPrice < price
+  );
+  const discountAmount = numberValue(
+    record,
+    ["discountAmount"],
+    Math.max(0, price - finalPrice)
+  );
+  const discountPercent = numberValue(record, ["discountPercent"], discount);
+  const discountPrice = numberValue(
+    record,
+    ["discountPrice"],
+    hasDiscount ? finalPrice : 0
+  );
   let promotionalTag;
   if (boolValue(record, ["isFeatured"], false) || tags.includes("featured")) {
     promotionalTag = { type: "best_seller", text: "Best Seller" };
@@ -499,11 +598,11 @@ function mapProduct(row) {
   } else if (hasDiscount || tags.includes("discount")) {
     promotionalTag = { type: "discount", text: "Offer" };
   }
-  const variants = (Array.isArray(record.variants) ? record.variants : [])
-    .map((item, index) => mapVariant(item, index))
-    .filter(Boolean);
   const addons = (Array.isArray(record.addons) ? record.addons : [])
     .map((item, index) => mapAddon(item, index))
+    .filter(Boolean);
+  const extras = (Array.isArray(record.extras) ? record.extras : [])
+    .map((item, index) => mapExtra(item, index))
     .filter(Boolean);
   const ingredients = (Array.isArray(record.ingredients) ? record.ingredients : [])
     .map((item, index) => mapIngredient(item, index))
@@ -546,6 +645,10 @@ function mapProduct(row) {
     originalPrice: hasDiscount ? price : void 0,
     finalPrice,
     discount,
+    discountType:
+      textValue(record, ["discountType"]) ||
+      primaryVariant?.discountType ||
+      "promo",
     discountPercent,
     discountAmount,
     hasDiscount,
@@ -583,6 +686,7 @@ function mapProduct(row) {
     preparationTime: prep,
     variants,
     addons,
+    extras,
     ingredients,
     availabilityStatus,
     isActive,

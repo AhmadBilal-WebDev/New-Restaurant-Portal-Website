@@ -95,22 +95,48 @@ function getProductAvailability(product) {
 
 function variantSellPrice(variant, product) {
   if (variant) {
-    if (variant.hasDiscount && Number(variant.finalPrice) > 0) return Number(variant.finalPrice);
+    if (Number(variant.finalPrice) > 0 && variant.hasDiscount) {
+      return Number(variant.finalPrice);
+    }
+    if (Number(variant.finalPrice) > 0 && Number(variant.listPrice) > Number(variant.finalPrice)) {
+      return Number(variant.finalPrice);
+    }
     if (Number(variant.price) > 0) return Number(variant.price);
   }
-  if (product?.hasDiscount && Number(product.finalPrice) > 0) return Number(product.finalPrice);
+  if (product?.hasDiscount && Number(product.finalPrice) > 0) {
+    return Number(product.finalPrice);
+  }
+  if (
+    Number(product?.finalPrice) > 0 &&
+    Number(product?.listPrice) > Number(product.finalPrice)
+  ) {
+    return Number(product.finalPrice);
+  }
   return Number(product?.price) || 0;
 }
 
 function variantListPrice(variant, product) {
   if (variant) {
-    return (
-      Number(variant.listPrice ?? variant.originalPrice ?? variant.sellingPrice) ||
-      Number(variant.price) ||
-      0
-    );
+    const list =
+      Number(variant.listPrice) ||
+      Number(variant.originalPrice) ||
+      Number(variant.sellingPrice) ||
+      0;
+    if (list > 0) return list;
+    const sell = Number(variant.finalPrice) || Number(variant.price) || 0;
+    const pct = Number(variant.discountPercent ?? variant.discount) || 0;
+    if (sell > 0 && pct > 0 && pct < 100) {
+      return Math.round((sell / (1 - pct / 100)) * 100) / 100;
+    }
+    return sell;
   }
-  return Number(product?.listPrice ?? product?.originalPrice ?? product?.sellingPrice) || 0;
+  const list =
+    Number(product?.listPrice) ||
+    Number(product?.originalPrice) ||
+    Number(product?.sellingPrice) ||
+    0;
+  if (list > 0) return list;
+  return Number(product?.price) || Number(product?.finalPrice) || 0;
 }
 
 function variantDiscountPct(variant, product) {
@@ -122,6 +148,11 @@ function variantDiscountPct(variant, product) {
   const sell = variantSellPrice(variant, product);
   if (list > sell && list > 0) return Math.round(((list - sell) / list) * 100);
   return Math.round(Number(product?.discountPercent ?? product?.discount) || 0);
+}
+
+function activeDiscountType(variant, product) {
+  const raw = String(variant?.discountType || product?.discountType || "").trim();
+  return raw;
 }
 
 const ProductDetailModal = ({
@@ -136,11 +167,16 @@ const ProductDetailModal = ({
   const availableAddonsList = (product?.availableAddons || product?.addons || []).filter(
     (addon) => addon.isActive !== false
   );
+  const availableExtrasList = (product?.availableExtras || product?.extras || []).filter(
+    (extra) => extra.isActive !== false
+  );
 
   const [quantity, setQuantity] = useState(1);
   const [selectedVariantId, setSelectedVariantId] = useState("");
   /** @type {Array<{id:string,name:string,price:number,quantity:number,maxQuantity?:number}>} */
   const [selectedAddons, setSelectedAddons] = useState([]);
+  /** @type {Array<{id:string,name:string,price:number,quantity:number,maxQuantity?:number}>} */
+  const [selectedExtras, setSelectedExtras] = useState([]);
   const [specialInstructions, setSpecialInstructions] = useState("");
 
   useEffect(() => {
@@ -162,6 +198,7 @@ const ProductDetailModal = ({
     setQuantity(1);
     setSelectedVariantId(variants[0]?.id || "");
     setSelectedAddons([]);
+    setSelectedExtras([]);
     setSpecialInstructions("");
   }, [product]);
 
@@ -174,6 +211,7 @@ const ProductDetailModal = ({
     return list > basePrice ? list : null;
   })();
   const discountPct = variantDiscountPct(selectedVariant, product);
+  const discountTypeLabel = activeDiscountType(selectedVariant, product);
   const discountAmount =
     Number(selectedVariant?.discountAmount) ||
     (compareAtPrice && compareAtPrice > basePrice ? compareAtPrice - basePrice : 0) ||
@@ -188,18 +226,35 @@ const ProductDetailModal = ({
       ),
     [selectedAddons]
   );
-  const unitPrice = basePrice + addonSum;
+  const extraSum = useMemo(
+    () =>
+      selectedExtras.reduce(
+        (sum, item) => sum + (Number(item.price) || 0) * Math.max(1, Number(item.quantity) || 1),
+        0
+      ),
+    [selectedExtras]
+  );
+  const unitPrice = basePrice + addonSum + extraSum;
   const totalPrice = unitPrice * quantity;
 
   const availability = useMemo(() => getProductAvailability(product), [product]);
   const canAddToCart = availability.ok;
+  const maxPerOrder = Math.max(0, Number(product?.maxPerOrder) || 0);
+  const maxQuantity = maxPerOrder > 0 ? maxPerOrder : 99;
+  const comboItems = Array.isArray(selectedVariant?.items)
+    ? selectedVariant.items.filter((item) => item && item.name)
+    : Array.isArray(product?.items)
+      ? product.items.filter((item) => item && item.name)
+      : [];
 
   const prepMinutes =
+    Number(selectedVariant?.preparationTime) ||
     product?.preparationTime ||
     (typeof product?.prepTime === "string"
       ? Number.parseInt(product.prepTime, 10) || 0
       : 0);
-  const calories = Number(product?.calories) || 0;
+  const calories =
+    Number(selectedVariant?.calories) || Number(product?.calories) || 0;
   const ingredientNames = (product?.ingredients || [])
     .map((item) => (typeof item === "string" ? item : item?.name))
     .filter(Boolean);
@@ -208,7 +263,8 @@ const ProductDetailModal = ({
     ? product.displayTags
     : [
         ...(product?.isPopular ? [{ key: "popular", label: "Popular", emoji: "🔥" }] : []),
-        ...(product?.isNew ? [{ key: "new", label: "New", emoji: "🆕" }] : [])
+        ...(product?.isNew ? [{ key: "new", label: "New", emoji: "🆕" }] : []),
+        ...(product?.isDeal ? [{ key: "deal", label: "Deal", emoji: "✨" }] : [])
       ];
 
   if (!product) return null;
@@ -216,6 +272,9 @@ const ProductDetailModal = ({
   const isAddonSelected = (addonId) => selectedAddons.some((item) => item.id === addonId);
   const addonQuantity = (addonId) =>
     selectedAddons.find((item) => item.id === addonId)?.quantity || 0;
+  const isExtraSelected = (extraId) => selectedExtras.some((item) => item.id === extraId);
+  const extraQuantity = (extraId) =>
+    selectedExtras.find((item) => item.id === extraId)?.quantity || 0;
 
   const toggleAddon = (addon) => {
     setSelectedAddons((prev) => {
@@ -241,19 +300,49 @@ const ProductDetailModal = ({
     });
   };
 
+  const toggleExtra = (extra) => {
+    setSelectedExtras((prev) => {
+      const exists = prev.some((item) => item.id === extra.id);
+      if (exists) return prev.filter((item) => item.id !== extra.id);
+      return [...prev, { ...extra, quantity: 1 }];
+    });
+  };
+
+  const bumpExtraQty = (extra, delta) => {
+    setSelectedExtras((prev) => {
+      const existing = prev.find((item) => item.id === extra.id);
+      const max = Number(extra.maxQuantity) > 0 ? Number(extra.maxQuantity) : 99;
+      if (!existing) {
+        if (delta < 0) return prev;
+        return [...prev, { ...extra, quantity: 1 }];
+      }
+      const nextQty = existing.quantity + delta;
+      if (nextQty <= 0) return prev.filter((item) => item.id !== extra.id);
+      return prev.map((item) =>
+        item.id === extra.id ? { ...item, quantity: Math.min(max, nextQty) } : item
+      );
+    });
+  };
+
   const handleAdd = () => {
     if (!canAddToCart) return;
+    const cartModifiers = [
+      ...selectedAddons,
+      ...selectedExtras.map((extra) => ({ ...extra, isExtra: true }))
+    ];
     onAddToCart(
       {
         ...product,
         price: basePrice,
         finalPrice: basePrice,
-        selectedVariant: selectedVariant || null
+        selectedVariant: selectedVariant || null,
+        calories: calories || product.calories,
+        preparationTime: prepMinutes || product.preparationTime
       },
       quantity,
       selectedVariant?.name,
       undefined,
-      selectedAddons,
+      cartModifiers,
       specialInstructions,
       totalPrice
     );
@@ -353,6 +442,11 @@ const ProductDetailModal = ({
             {/* Title + rating */}
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
+                {product.categoryName ? (
+                  <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.14em] text-[#E51B23]">
+                    {product.categoryName}
+                  </p>
+                ) : null}
                 <h2 className="font-['Outfit'] text-[22px] font-extrabold leading-tight tracking-tight text-[#14181F] sm:text-2xl">
                   {product.name}
                 </h2>
@@ -391,6 +485,11 @@ const ProductDetailModal = ({
                   {discountPct}% OFF
                 </span>
               ) : null}
+              {discountPct > 0 && discountTypeLabel ? (
+                <span className="rounded-full bg-[#F6F4F1] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#6B7280]">
+                  {discountTypeLabel}
+                </span>
+              ) : null}
               {discountAmount > 0 ? (
                 <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-[#FFE8E0] px-2.5 py-1 text-[11px] font-bold text-[#FF5A1F]">
                   <Tag className="h-3 w-3" />
@@ -413,7 +512,7 @@ const ProductDetailModal = ({
               </div>
             ) : null}
 
-            {/* Select size */}
+            {/* Select size / deal option */}
             {activeVariants.length > 0 ? (
               <section>
                 <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-[#14181F]">
@@ -423,7 +522,7 @@ const ProductDetailModal = ({
                   >
                     <Pizza className="h-3.5 w-3.5" />
                   </span>
-                  Select Size
+                  {product.isDeal ? "Select Option" : "Select Size"}
                 </h3>
                 <div className="grid grid-cols-3 gap-2.5">
                   {activeVariants.map((variant) => {
@@ -435,6 +534,7 @@ const ProductDetailModal = ({
                           m.toLowerCase() === "person" ? "person" : m
                         )
                       : "";
+                    const thumb = variant.image || product.image;
                     return (
                       <button
                         key={variant.id}
@@ -457,9 +557,9 @@ const ProductDetailModal = ({
                         ) : null}
 
                         <span className="mb-2 flex h-11 w-11 items-center justify-center overflow-hidden rounded-full bg-[#F7F1E7]">
-                          {product.image ? (
+                          {thumb ? (
                             <img
-                              src={product.image}
+                              src={thumb}
                               alt=""
                               className="h-full w-full object-cover"
                               referrerPolicy="no-referrer"
@@ -482,6 +582,11 @@ const ProductDetailModal = ({
                         >
                           {formatPrice(sell)}
                         </span>
+                        {pct > 0 && String(variant.discountType || "").trim() ? (
+                          <span className="mt-1 text-[9px] font-bold uppercase tracking-wide text-[#9AA0A8]">
+                            {variant.discountType}
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })}
@@ -489,32 +594,86 @@ const ProductDetailModal = ({
               </section>
             ) : null}
 
-            {/* Add extras */}
-            {availableAddonsList.length > 0 ? (
+            {/* Deal combo items */}
+            {comboItems.length > 0 ? (
               <section>
                 <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-[#14181F]">
                   <span
                     className="flex h-7 w-7 items-center justify-center rounded-full"
                     style={{ background: "#FFE8E0", color: ACCENT }}
                   >
+                    <UtensilsCrossed className="h-3.5 w-3.5" />
+                  </span>
+                  What&apos;s Included
+                </h3>
+                <div className="space-y-2">
+                  {comboItems.map((item, index) => (
+                    <div
+                      key={`${item.id || item.name}-${index}`}
+                      className="flex items-center gap-3 rounded-2xl border border-[#ECE7E1] bg-[#FBF9F6] px-3 py-2.5"
+                    >
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#F7F1E7]">
+                        {item.image ? (
+                          <img
+                            src={item.image}
+                            alt=""
+                            className="h-full w-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <ChefHat className="h-4 w-4 text-[#9AA0A8]" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13px] font-extrabold text-[#14181F]">
+                          {item.name}
+                        </p>
+                        <p className="text-[11px] font-semibold text-[#9AA0A8]">
+                          Qty {Math.max(1, Number(item.quantity) || 1)}
+                        </p>
+                      </div>
+                      {Number(item.price) > 0 ? (
+                        <span className="shrink-0 text-[12px] font-extrabold text-[#14181F]">
+                          {formatPrice(item.price)}
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {product.isDeal && product.termsAndConditions ? (
+              <p className="rounded-2xl border border-[#EEE7DC] bg-[#F6F4F1] px-3.5 py-3 text-[11px] font-medium leading-relaxed text-[#7A7F87]">
+                {product.termsAndConditions}
+              </p>
+            ) : null}
+
+            {/* Add-ons (modifiers) — same compact rows as extras */}
+            {availableAddonsList.length > 0 ? (
+              <section>
+                <h3 className="mb-2.5 flex items-center gap-2 text-sm font-extrabold text-[#14181F]">
+                  <span
+                    className="flex h-7 w-7 items-center justify-center rounded-full"
+                    style={{ background: "#FFE8E0", color: ACCENT }}
+                  >
                     <Plus className="h-3.5 w-3.5 stroke-[3]" />
                   </span>
-                  Add Extras
+                  Add-ons
                   <span className="text-xs font-semibold text-[#9AA0A8]">(Optional)</span>
                 </h3>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {availableAddonsList.map((addon) => {
+                <div className="overflow-hidden rounded-2xl border border-[#ECE7E1] bg-white">
+                  {availableAddonsList.map((addon, index) => {
                     const checked = isAddonSelected(addon.id);
                     const qty = addonQuantity(addon.id);
                     const max = Number(addon.maxQuantity) > 0 ? Number(addon.maxQuantity) : 99;
+                    const unitLabel = `${addon.unitQuantity || 1} ${addon.unit || "pc"}`;
                     return (
                       <div
                         key={addon.id}
-                        className={`flex items-center gap-2.5 rounded-2xl border px-2.5 py-2.5 transition-all ${
-                          checked
-                            ? "border-[#FF5A1F] bg-[#FFF5F0]"
-                            : "border-[#ECE7E1] bg-white"
-                        }`}
+                        className={`flex items-center gap-2.5 px-3 py-2.5 transition-colors ${
+                          index > 0 ? "border-t border-[#F0EBE4]" : ""
+                        } ${checked ? "bg-[#FFF5F0]" : "bg-white"}`}
                       >
                         <button
                           type="button"
@@ -529,49 +688,184 @@ const ProductDetailModal = ({
                           {checked ? <Check className="h-3 w-3 stroke-[3]" /> : null}
                         </button>
 
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#F7F1E7]">
-                          {addon.image ? (
-                            <img
-                              src={addon.image}
-                              alt=""
-                              className="h-full w-full object-cover"
-                              referrerPolicy="no-referrer"
-                            />
-                          ) : (
-                            <Leaf className="h-4 w-4 text-[#7A7F87]" />
-                          )}
-                        </div>
-
                         <button
                           type="button"
                           onClick={() => toggleAddon(addon)}
-                          className="min-w-0 flex-1 text-left"
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          title={addon.name}
                         >
-                          <span className="block truncate text-[12px] font-extrabold text-[#14181F]">
-                            {addon.name}
-                          </span>
-                          <span
-                            className="mt-0.5 block text-[11px] font-bold"
-                            style={{ color: ACCENT }}
+                          <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-[#F7F1E7]">
+                            {addon.image ? (
+                              <img
+                                src={addon.image}
+                                alt=""
+                                className="h-full w-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center">
+                                <Leaf className="h-3.5 w-3.5 text-[#7A7F87]" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-[12px] font-extrabold text-[#14181F]">
+                                {addon.name}
+                              </span>
+                              <span className="shrink-0 rounded-md bg-[#F6F4F1] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-[#6B7280]">
+                                {unitLabel}
+                              </span>
+                              {addon.isRequired ? (
+                                <span className="shrink-0 rounded-md bg-[#FFE8E0] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-[#FF5A1F]">
+                                  Required
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                              <span
+                                className="shrink-0 text-[11px] font-bold"
+                                style={{ color: ACCENT }}
+                              >
+                                {formatPrice(addon.price)}
+                              </span>
+                              {Number(addon.maxQuantity) > 0 ? (
+                                <span className="text-[10px] font-medium text-[#9AA0A8]">
+                                  · max {addon.maxQuantity}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {checked && qty > 1 ? (
+                            <span className="min-w-4 text-center text-[11px] font-extrabold text-[#14181F]">
+                              ×{qty}
+                            </span>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => bumpAddonQty(addon, 1)}
+                            disabled={checked && qty >= max}
+                            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#FFE8E0] text-[#FF5A1F] transition hover:bg-[#FFD8C8] disabled:opacity-40"
+                            aria-label={`Add more ${addon.name}`}
                           >
-                            {formatPrice(addon.price)}
-                          </span>
+                            <Plus className="h-3.5 w-3.5 stroke-[3]" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
+
+            {/* Extras (upsells) — compact rows */}
+            {availableExtrasList.length > 0 ? (
+              <section>
+                <h3 className="mb-2.5 flex items-center gap-2 text-sm font-extrabold text-[#14181F]">
+                  <span
+                    className="flex h-7 w-7 items-center justify-center rounded-full"
+                    style={{ background: "#FFE8E0", color: ACCENT }}
+                  >
+                    <UtensilsCrossed className="h-3.5 w-3.5" />
+                  </span>
+                  Extras
+                  <span className="text-xs font-semibold text-[#9AA0A8]">(Optional)</span>
+                </h3>
+                <div className="overflow-hidden rounded-2xl border border-[#ECE7E1] bg-white">
+                  {availableExtrasList.map((extra, index) => {
+                    const checked = isExtraSelected(extra.id);
+                    const qty = extraQuantity(extra.id);
+                    const max = Number(extra.maxQuantity) > 0 ? Number(extra.maxQuantity) : 99;
+                    const unitLabel = `${extra.unitQuantity || 1} ${extra.unit || "pc"}`;
+                    return (
+                      <div
+                        key={extra.id}
+                        className={`flex items-center gap-2.5 px-3 py-2.5 transition-colors ${
+                          index > 0 ? "border-t border-[#F0EBE4]" : ""
+                        } ${checked ? "bg-[#FFF5F0]" : "bg-white"}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleExtra(extra)}
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+                            checked
+                              ? "border-[#FF5A1F] bg-[#FF5A1F] text-white"
+                              : "border-[#CFC8BE] bg-white"
+                          }`}
+                          aria-label={`Toggle ${extra.name}`}
+                        >
+                          {checked ? <Check className="h-3 w-3 stroke-[3]" /> : null}
                         </button>
 
                         <button
                           type="button"
-                          onClick={() => bumpAddonQty(addon, 1)}
-                          disabled={checked && qty >= max}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FFE8E0] text-[#FF5A1F] transition hover:bg-[#FFD8C8] disabled:opacity-40"
-                          aria-label={`Add more ${addon.name}`}
+                          onClick={() => toggleExtra(extra)}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          title={extra.description || extra.name}
                         >
-                          <Plus className="h-3.5 w-3.5 stroke-[3]" />
+                          <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-[#F7F1E7]">
+                            {extra.image ? (
+                              <img
+                                src={extra.image}
+                                alt=""
+                                className="h-full w-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center">
+                                <Leaf className="h-3.5 w-3.5 text-[#7A7F87]" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-[12px] font-extrabold text-[#14181F]">
+                                {extra.name}
+                              </span>
+                              <span className="shrink-0 rounded-md bg-[#F6F4F1] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-[#6B7280]">
+                                {unitLabel}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                              <span
+                                className="shrink-0 text-[11px] font-bold"
+                                style={{ color: ACCENT }}
+                              >
+                                {formatPrice(extra.price)}
+                              </span>
+                              {Number(extra.maxQuantity) > 0 ? (
+                                <span className="text-[10px] font-medium text-[#9AA0A8]">
+                                  · max {extra.maxQuantity}
+                                </span>
+                              ) : null}
+                              {extra.description ? (
+                                <span className="min-w-0 truncate text-[10px] font-medium text-[#9AA0A8]">
+                                  · {extra.description}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
                         </button>
-                        {checked && qty > 1 ? (
-                          <span className="min-w-4 text-center text-[11px] font-extrabold text-[#14181F]">
-                            ×{qty}
-                          </span>
-                        ) : null}
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {checked && qty > 1 ? (
+                            <span className="min-w-4 text-center text-[11px] font-extrabold text-[#14181F]">
+                              ×{qty}
+                            </span>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => bumpExtraQty(extra, 1)}
+                            disabled={checked && qty >= max}
+                            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#FFE8E0] text-[#FF5A1F] transition hover:bg-[#FFD8C8] disabled:opacity-40"
+                            aria-label={`Add more ${extra.name}`}
+                          >
+                            <Plus className="h-3.5 w-3.5 stroke-[3]" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -667,8 +961,8 @@ const ProductDetailModal = ({
             <span className="w-7 text-center text-sm font-extrabold text-[#14181F]">{quantity}</span>
             <button
               type="button"
-              onClick={() => setQuantity((q) => q + 1)}
-              disabled={!canAddToCart}
+              onClick={() => setQuantity((q) => Math.min(maxQuantity, q + 1))}
+              disabled={!canAddToCart || quantity >= maxQuantity}
               className="flex h-9 w-9 items-center justify-center rounded-full text-[#14181F] transition hover:bg-[#FFF5F0] disabled:opacity-30"
               aria-label="Increase quantity"
             >

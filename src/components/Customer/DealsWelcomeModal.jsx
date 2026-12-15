@@ -35,6 +35,7 @@ const DealsWelcomeModal = ({
   isOpen,
   onClose,
   branch,
+  branchId,
   branchName,
   onClaimDeal,
   onBrowseAll
@@ -106,9 +107,16 @@ const DealsWelcomeModal = ({
       const domain = getPublicFrontendDomainUrl();
       let lastError = "";
 
+      const resolvedBranchId = String(branchId || branch?.id || "").trim();
+
       for (const candidate of branchCandidates) {
         if (cancelled) return;
-        const result = await getPublicRestaurantDeals(domain, candidate);
+        const result = await getPublicRestaurantDeals({
+          frontendDomainUrl: domain,
+          domain,
+          branchName: candidate,
+          branchId: resolvedBranchId || undefined
+        });
         if (cancelled) return;
 
         const message = restaurantDealApiMessage(
@@ -148,7 +156,7 @@ const DealsWelcomeModal = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, branchCandidates]);
+  }, [isOpen, branchCandidates, branchId, branch?.id]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -286,7 +294,7 @@ const DealsWelcomeModal = ({
                             }}
                             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[#E51B23] px-3.5 py-2 text-[11px] font-extrabold text-white shadow-md transition-transform hover:scale-105 sm:px-4 sm:text-xs"
                           >
-                            Claim
+                            Customize
                             <ArrowRight className="h-3.5 w-3.5" />
                           </button>
                         </div>

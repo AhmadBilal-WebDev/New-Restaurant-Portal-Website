@@ -42,11 +42,22 @@ import {
   X
 } from "lucide-react";
 
+const ALL_DAYS = [
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday"
+];
+
 const EDITOR_STEPS = [
   { id: 0, label: "Basics", hint: "Name, branch & photo" },
-  { id: 1, label: "Pricing", hint: "Prices, tags & order" },
-  { id: 2, label: "Schedule", hint: "Dates & terms" },
-  { id: 3, label: "Items", hint: "Combo contents" }
+  { id: 1, label: "Variants", hint: "Sizes & combo items" },
+  { id: 2, label: "Addons", hint: "Optional extras" },
+  { id: 3, label: "Availability", hint: "Days, hours & stock" },
+  { id: 4, label: "Publish", hint: "Tags, flags & terms" }
 ];
 
 const INPUT =
@@ -55,37 +66,99 @@ const INPUT =
 const SURFACE =
   "rounded-2xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-elevated,#14171C)]";
 
+const emptyVariant = () => ({
+  name: "Regular",
+  size: "Regular",
+  portion: "2 persons",
+  image: "",
+  discount: "10",
+  sku: "",
+  isActive: true,
+  items: []
+});
+
+const emptyItem = () => ({
+  name: "",
+  quantity: "1",
+  price: "",
+  image: ""
+});
+
+const emptyAddon = () => ({
+  name: "",
+  price: "",
+  isActive: true,
+  isRequired: false,
+  maxQuantity: "3"
+});
+
 const emptyForm = (branchName, displayOrder) => ({
   name: "",
+  slug: "",
+  sku: "",
+  branchId: "",
   branchName,
   showAllBranches: false,
   shortDescription: "",
+  description: "",
   image: "",
-  originalPrice: "",
-  dealPrice: "",
+  tags: [],
+  variants: [emptyVariant()],
+  addons: [],
+  termsAndConditions: "",
+  availabilityStatus: "available",
+  availableDays: [...ALL_DAYS],
+  availableFrom: "11:00",
+  availableTo: "23:00",
+  stockQuantity: "100",
+  maxPerOrder: "2",
+  calories: "",
+  allergensText: "",
+  preparationTime: "20",
+  notes: "",
+  isFeatured: false,
+  isRecommended: false,
+  isActive: true,
   startDate: "",
   endDate: "",
-  tags: [],
-  isActive: true,
-  termsAndConditions: "",
-  items: [],
   displayOrder: String(displayOrder)
 });
+
+function slugifyDeal(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
 
 function dateInputValue(value) {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 6e4);
-  return local.toISOString().slice(0, 16);
+  return date.toISOString().slice(0, 10);
 }
 
-function dateApiValue(value, endOfDay = false) {
+function dateApiValue(value) {
   if (!value) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  if (endOfDay && value.length === 10) date.setHours(23, 59, 59, 999);
-  return date.toISOString();
+  return date.toISOString().slice(0, 10);
+}
+
+function variantItemsSubtotal(variant) {
+  return (variant.items || []).reduce((sum, item) => {
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    const price = Number(item.price) || 0;
+    return sum + qty * price;
+  }, 0);
+}
+
+function variantFinalPrice(variant) {
+  const subtotal = variantItemsSubtotal(variant);
+  const discount = Math.min(100, Math.max(0, Number(variant.discount) || 0));
+  return Math.round(subtotal * (1 - discount / 100) * 100) / 100;
 }
 
 function formatShortDate(value) {
@@ -109,7 +182,19 @@ function dealBranches(deal) {
   return [];
 }
 
+function primaryDealVariant(deal) {
+  const variants = Array.isArray(deal?.variants) ? deal.variants : [];
+  return variants.find((variant) => variant.isActive !== false) || variants[0] || null;
+}
+
 function dealDiscountPct(deal) {
+  const variant = primaryDealVariant(deal);
+  if (typeof variant?.discountPercent === "number" && variant.discountPercent > 0) {
+    return Math.round(variant.discountPercent);
+  }
+  if (typeof variant?.discount === "number" && variant.discount > 0) {
+    return Math.round(variant.discount);
+  }
   if (typeof deal.discountPercent === "number" && deal.discountPercent > 0) {
     return Math.round(deal.discountPercent);
   }
@@ -119,8 +204,29 @@ function dealDiscountPct(deal) {
   return 0;
 }
 
+function dealListPrice(deal) {
+  const variant = primaryDealVariant(deal);
+  if (variant && (variant.items || []).length) {
+    const fromItems = variantItemsSubtotal(variant);
+    if (fromItems > 0) return fromItems;
+  }
+  if (Number(variant?.price) > 0) return Number(variant.price);
+  return Number(deal.originalPrice || 0);
+}
+
+function dealSellPrice(deal) {
+  const variant = primaryDealVariant(deal);
+  if (variant && (variant.items || []).length) {
+    const fromItems = variantFinalPrice(variant);
+    if (fromItems > 0) return fromItems;
+  }
+  if (Number(variant?.finalPrice) > 0) return Number(variant.finalPrice);
+  if (Number(deal.dealPrice) > 0) return Number(deal.dealPrice);
+  return dealListPrice(deal);
+}
+
 function dealSavings(deal) {
-  return Math.max(0, Number(deal.originalPrice || 0) - Number(deal.dealPrice || 0));
+  return Math.max(0, dealListPrice(deal) - dealSellPrice(deal));
 }
 
 function dealScheduleState(deal, now = Date.now()) {
@@ -132,71 +238,164 @@ function dealScheduleState(deal, now = Date.now()) {
   return "live";
 }
 
-function dealPayload(form) {
+function dealPayload(form, frontendDomainUrl) {
+  const variants = (form.variants || [])
+    .map((variant) => {
+      const items = (variant.items || [])
+        .filter((item) => String(item.name || "").trim())
+        .map((item) => ({
+          name: String(item.name || "").trim(),
+          quantity: Math.max(1, Number(item.quantity) || 1),
+          price: Number(item.price) || 0,
+          image: String(item.image || "").trim()
+        }));
+      if (!String(variant.name || variant.size || "").trim() || items.length === 0) return null;
+      return {
+        name: String(variant.name || variant.size || "").trim(),
+        size: String(variant.size || variant.name || "").trim(),
+        portion: String(variant.portion || "").trim(),
+        image: String(variant.image || "").trim(),
+        discount: Math.min(100, Math.max(0, Number(variant.discount) || 0)),
+        sku: String(variant.sku || "").trim(),
+        isActive: variant.isActive !== false,
+        items
+      };
+    })
+    .filter(Boolean);
+
+  const addons = (form.addons || [])
+    .filter((addon) => String(addon.name || "").trim())
+    .map((addon) => ({
+      name: String(addon.name || "").trim(),
+      price: Number(addon.price) || 0,
+      isActive: addon.isActive !== false,
+      isRequired: addon.isRequired === true,
+      maxQuantity: Math.max(1, Number(addon.maxQuantity) || 1)
+    }));
+
+  const allergens = String(form.allergensText || "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const tags = Array.from(
+    new Set(
+      (form.tags || [])
+        .map((tag) => restaurantDealTagKey(tag))
+        .filter((tag) => RESTAURANT_DEAL_TAGS.some((option) => option.value === tag))
+    )
+  );
+  if (form.isFeatured && !tags.includes("featured")) tags.push("featured");
+  if (form.isRecommended && !tags.includes("recommended")) tags.push("recommended");
+
   return {
+    frontendDomainUrl,
+    branchId: form.showAllBranches ? undefined : form.branchId || undefined,
+    branchName: form.showAllBranches ? form.branchName.trim() || "" : form.branchName.trim(),
+    showAllBranches: form.showAllBranches === true,
     name: form.name.trim(),
-    branchName: form.branchName.trim(),
-    showAllBranches: form.showAllBranches,
+    slug: form.slug.trim() || slugifyDeal(form.name),
+    sku: form.sku.trim(),
     shortDescription: form.shortDescription.trim(),
+    description: form.description.trim(),
     image: form.image.trim(),
-    originalPrice: Number(form.originalPrice),
-    dealPrice: Number(form.dealPrice),
-    startDate: dateApiValue(form.startDate),
-    endDate: dateApiValue(form.endDate, true),
-    tags: form.tags
-      .filter((tag) => RESTAURANT_DEAL_TAGS.some((option) => option.value === tag))
-      .slice(0, 1),
-    isActive: form.isActive,
+    tags,
+    variants,
+    addons,
     termsAndConditions: form.termsAndConditions.trim(),
-    items: form.items.filter((item) => item.name.trim() && item.quantity > 0),
-    displayOrder: Number(form.displayOrder) || 1
+    availabilityStatus: form.availabilityStatus || "available",
+    availableDays: (form.availableDays || []).length ? form.availableDays : [...ALL_DAYS],
+    availableFrom: form.availableFrom || "11:00",
+    availableTo: form.availableTo || "23:00",
+    stockQuantity: Math.max(0, Number(form.stockQuantity) || 0),
+    maxPerOrder: Math.max(1, Number(form.maxPerOrder) || 1),
+    calories: Math.max(0, Number(form.calories) || 0),
+    allergens,
+    preparationTime: Math.max(0, Number(form.preparationTime) || 0),
+    notes: form.notes.trim(),
+    isFeatured: form.isFeatured === true,
+    isRecommended: form.isRecommended === true,
+    displayOrder: Number(form.displayOrder) || 1,
+    isActive: form.isActive !== false,
+    startDate: dateApiValue(form.startDate),
+    endDate: dateApiValue(form.endDate)
   };
 }
 
 function toForm(deal) {
   const branches = dealBranches(deal);
+  const variantsSource =
+    Array.isArray(deal.variants) && deal.variants.length
+      ? deal.variants
+      : [
+          {
+            name: "Regular",
+            size: "Regular",
+            portion: "",
+            image: "",
+            discount: deal.discountPercent || 0,
+            sku: deal.sku || "",
+            isActive: true,
+            items: deal.items || []
+          }
+        ];
   return {
     name: deal.name || "",
+    slug: deal.slug || "",
+    sku: deal.sku || "",
+    branchId: deal.branchId || deal.branches?.[0]?.id || "",
     branchName: branches[0] || deal.branchName || "",
     showAllBranches: Boolean(deal.showAllBranches),
     shortDescription: deal.shortDescription || "",
+    description: deal.description || "",
     image: deal.image || "",
-    originalPrice: String(deal.originalPrice ?? ""),
-    dealPrice: String(deal.dealPrice ?? ""),
-    startDate: dateInputValue(deal.startDate),
-    endDate: dateInputValue(deal.endDate),
     tags: (deal.tagKeys || deal.tags || [])
       .map((tag) => restaurantDealTagKey(tag))
-      .filter(Boolean)
-      .slice(0, 1),
-    isActive: deal.isActive !== false,
+      .filter(Boolean),
+    variants: variantsSource.map((variant) => ({
+      name: variant.name || variant.size || "Regular",
+      size: variant.size || variant.name || "Regular",
+      portion: variant.portion || "",
+      image: variant.image || "",
+      discount: String(variant.discount ?? variant.discountPercent ?? 0),
+      sku: variant.sku || "",
+      isActive: variant.isActive !== false,
+      items: (variant.items || []).map((item) => ({
+        name: item.name || "",
+        quantity: String(item.quantity ?? 1),
+        price: String(item.price ?? ""),
+        image: item.image || ""
+      }))
+    })),
+    addons: (deal.addons || []).map((addon) => ({
+      name: addon.name || "",
+      price: String(addon.price ?? ""),
+      isActive: addon.isActive !== false,
+      isRequired: addon.isRequired === true,
+      maxQuantity: String(addon.maxQuantity ?? 1)
+    })),
     termsAndConditions: deal.termsAndConditions || "",
-    items: (deal.items || []).map((item) => ({ ...item })),
+    availabilityStatus: deal.availabilityStatus || "available",
+    availableDays: deal.availableDays?.length ? [...deal.availableDays] : [...ALL_DAYS],
+    availableFrom: deal.availableFrom || "11:00",
+    availableTo: deal.availableTo || "23:00",
+    stockQuantity: String(deal.stockQuantity ?? 100),
+    maxPerOrder: String(deal.maxPerOrder ?? 2),
+    calories: String(deal.calories || ""),
+    allergensText: (deal.allergens || []).join(", "),
+    preparationTime: String(deal.preparationTime || ""),
+    notes: deal.notes || "",
+    isFeatured: deal.isFeatured === true,
+    isRecommended: deal.isRecommended === true,
+    isActive: deal.isActive !== false,
+    startDate: dateInputValue(deal.startDate),
+    endDate: dateInputValue(deal.endDate),
     displayOrder: String(deal.displayOrder ?? deal.sort ?? 1)
   };
 }
 
-function payloadFromDeal(deal) {
-  return {
-    name: deal.name,
-    branchName: deal.showAllBranches
-      ? dealBranches(deal).join(", ") || deal.branchName || ""
-      : dealBranches(deal)[0] || deal.branchName || "",
-    showAllBranches: Boolean(deal.showAllBranches),
-    shortDescription: deal.shortDescription || "",
-    image: deal.image || "",
-    originalPrice: Number(deal.originalPrice) || 0,
-    dealPrice: Number(deal.dealPrice) || 0,
-    startDate: deal.startDate || "",
-    endDate: deal.endDate || "",
-    tags: (deal.tagKeys || []).length
-      ? deal.tagKeys
-      : (deal.tags || []).map((tag) => restaurantDealTagKey(tag)).filter(Boolean),
-    isActive: deal.isActive !== false,
-    termsAndConditions: deal.termsAndConditions || "",
-    items: deal.items || [],
-    displayOrder: Number(deal.displayOrder || deal.sort) || 1
-  };
+function payloadFromDeal(deal, frontendDomainUrl) {
+  return dealPayload(toForm(deal), frontendDomainUrl);
 }
 
 function SkeletonPulse({ className = "" }) {
@@ -268,16 +467,20 @@ const DealsPage = () => {
   const [editingDeal, setEditingDeal] = useState(null);
   const [dealToDelete, setDealToDelete] = useState(null);
   const [form, setForm] = useState(() => emptyForm(branchName, 1));
-  const [newItemName, setNewItemName] = useState("");
-  const [newItemQuantity, setNewItemQuantity] = useState("1");
-  const [sizeOptions, setSizeOptions] = useState([]);
-  const [addonOptions, setAddonOptions] = useState([]);
-  const [extraOptions, setExtraOptions] = useState([]);
-  const [sizeQuantity, setSizeQuantity] = useState("");
-  const [addonQuantity, setAddonQuantity] = useState("");
-  const [extraQuantity, setExtraQuantity] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
   const editorTopRef = useRef(null);
   const isLight = adminTheme === "light";
+
+  const resolveBranchId = (name) => {
+    const needle = String(name || "").trim().toLowerCase();
+    if (!needle) return "";
+    const match = liveBranches.find((branch) =>
+      [branch.id, branch.name, branch.city, branch.shortName, branch.branchCode]
+        .filter(Boolean)
+        .some((value) => String(value).trim().toLowerCase() === needle)
+    );
+    return match?.id || "";
+  };
 
   const scrollEditorTop = () => {
     requestAnimationFrame(() => {
@@ -285,23 +488,45 @@ const DealsPage = () => {
     });
   };
 
-  const resetItemBuilders = () => {
-    setNewItemName("");
-    setNewItemQuantity("1");
-    setSizeOptions([]);
-    setAddonOptions([]);
-    setExtraOptions([]);
-    setSizeQuantity("");
-    setAddonQuantity("");
-    setExtraQuantity("");
-  };
-
   const closeEditor = () => {
     if (saving) return;
     setIsModalOpen(false);
     setEditingDeal(null);
     setEditorStep(0);
-    resetItemBuilders();
+    setSlugTouched(false);
+  };
+
+  const updateVariantAt = (index, key, value) => {
+    setForm((current) => ({
+      ...current,
+      variants: current.variants.map((variant, i) =>
+        i === index ? { ...variant, [key]: value } : variant
+      )
+    }));
+  };
+
+  const updateVariantItemAt = (variantIndex, itemIndex, key, value) => {
+    setForm((current) => ({
+      ...current,
+      variants: current.variants.map((variant, i) => {
+        if (i !== variantIndex) return variant;
+        return {
+          ...variant,
+          items: (variant.items || []).map((item, j) =>
+            j === itemIndex ? { ...item, [key]: value } : item
+          )
+        };
+      })
+    }));
+  };
+
+  const updateAddonAt = (index, key, value) => {
+    setForm((current) => ({
+      ...current,
+      addons: current.addons.map((addon, i) =>
+        i === index ? { ...addon, [key]: value } : addon
+      )
+    }));
   };
 
   const loadDeals = useCallback(async (frontendDomainUrl) => {
@@ -355,13 +580,15 @@ const DealsPage = () => {
 
   const openCreateModal = () => {
     setEditingDeal(null);
-    setForm(
-      emptyForm(
-        !isAllBranches && branchName ? branchName : liveBranches[0]?.city || liveBranches[0]?.name || "",
-        deals.length + 1
-      )
-    );
-    resetItemBuilders();
+    const defaultBranchName =
+      !isAllBranches && branchName
+        ? branchName
+        : liveBranches[0]?.name || liveBranches[0]?.city || "";
+    setForm({
+      ...emptyForm(defaultBranchName, deals.length + 1),
+      branchId: resolveBranchId(defaultBranchName) || primaryBranchId || liveBranches[0]?.id || ""
+    });
+    setSlugTouched(false);
     setEditorStep(0);
     setIsModalOpen(true);
     scrollEditorTop();
@@ -369,8 +596,12 @@ const DealsPage = () => {
 
   const openEditModal = (deal) => {
     setEditingDeal(deal);
-    setForm(toForm(deal));
-    resetItemBuilders();
+    const next = toForm(deal);
+    if (!next.branchId && next.branchName) {
+      next.branchId = resolveBranchId(next.branchName);
+    }
+    setForm(next);
+    setSlugTouched(Boolean(deal.slug));
     setDetailDeal(null);
     setEditorStep(0);
     setIsModalOpen(true);
@@ -389,18 +620,35 @@ const DealsPage = () => {
       addToast("Branch Required", "Select a branch, or choose All Branches.", "error");
       return;
     }
-    if (!form.originalPrice || !form.dealPrice) {
+    const validVariants = (form.variants || []).filter(
+      (variant) =>
+        String(variant.name || variant.size || "").trim() &&
+        (variant.items || []).some((item) => String(item.name || "").trim())
+    );
+    if (validVariants.length === 0) {
       setEditorStep(1);
-      addToast("Pricing Required", "Enter both original price and deal price.", "error");
+      addToast(
+        "Variants Required",
+        "Add at least one size variant with combo items (name, qty, price).",
+        "error"
+      );
       return;
     }
-    if (form.items.length === 0) {
+    if ((form.availableDays || []).length === 0) {
       setEditorStep(3);
-      addToast("Items Required", "Add at least one item to this deal.", "error");
+      addToast("Availability", "Select at least one available day.", "error");
       return;
     }
     setSaving(true);
-    const payload = dealPayload(form);
+    const payload = dealPayload(
+      {
+        ...form,
+        branchId: form.showAllBranches
+          ? form.branchId || resolveBranchId(form.branchName)
+          : form.branchId || resolveBranchId(form.branchName)
+      },
+      domain
+    );
     const result = editingDeal
       ? await updateRestaurantDeal(editingDeal.id, domain, payload)
       : await createRestaurantDeal(domain, payload);
@@ -414,23 +662,27 @@ const DealsPage = () => {
     await loadDeals(domain);
   };
 
-  const previewOriginal = Number(form.originalPrice) || 0;
-  const previewDeal = Number(form.dealPrice) || 0;
-  const previewDiscountPct =
-    previewOriginal > 0 && previewDeal >= 0
-      ? Math.max(0, Math.round(((previewOriginal - previewDeal) / previewOriginal) * 100))
-      : 0;
+  const previewVariant = form.variants?.[0] || emptyVariant();
+  const previewOriginal = variantItemsSubtotal(previewVariant);
+  const previewDeal = variantFinalPrice(previewVariant);
+  const previewDiscountPct = Math.min(100, Math.max(0, Number(previewVariant.discount) || 0));
   const previewTagLabel = form.tags[0]
     ? RESTAURANT_DEAL_TAGS.find((tag) => tag.value === form.tags[0])?.label || form.tags[0]
-    : "";
+    : form.isFeatured
+      ? "Featured"
+      : "";
   const previewBranchLabel = form.showAllBranches
     ? "All Branches"
     : form.branchName || "Select branch";
+  const previewItemCount = (form.variants || []).reduce(
+    (sum, variant) => sum + (variant.items || []).length,
+    0
+  );
 
   const handleToggleActive = async (deal) => {
     if (togglingId) return;
     setTogglingId(deal.id);
-    const payload = payloadFromDeal(deal);
+    const payload = payloadFromDeal(deal, domain);
     const result = await updateRestaurantDeal(deal.id, domain, {
       ...payload,
       isActive: !deal.isActive
@@ -457,67 +709,6 @@ const DealsPage = () => {
     if (detailDeal?.id === dealToDelete.id) setDetailDeal(null);
     await loadDeals(domain);
   };
-
-  const addItem = () => {
-    const name = newItemName.trim();
-    const quantity = Number(newItemQuantity);
-    if (!name || !Number.isInteger(quantity) || quantity < 1) return;
-    setForm((current) => ({
-      ...current,
-      items: [
-        ...current.items,
-        {
-          name,
-          quantity,
-          ...(sizeOptions.length ? { sizes: sizeOptions } : {}),
-          ...(addonOptions.length ? { addons: addonOptions } : {}),
-          ...(extraOptions.length ? { extras: extraOptions } : {})
-        }
-      ]
-    }));
-    setNewItemName("");
-    setNewItemQuantity("1");
-    setSizeOptions([]);
-    setAddonOptions([]);
-    setExtraOptions([]);
-  };
-
-  const addQuantityOption = (quantityValue, setOptions, clearQuantity) => {
-    const quantity = Number(quantityValue);
-    if (!Number.isInteger(quantity) || quantity < 1) return;
-    setOptions((current) => [...current, { quantity }]);
-    clearQuantity();
-  };
-
-  const renderOptionQuantities = (label, options, setOptions) => (
-    <div className="space-y-1.5">
-      {options.length === 0 ? (
-        <p className="text-[11px] text-[var(--admin-faint,#737373)]">No {label.toLowerCase()} quantities yet.</p>
-      ) : (
-        options.map((option, index) => (
-          <div
-            key={`${option.quantity}-${index}`}
-            className="flex items-center justify-between rounded-lg border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--admin-muted,#D4D4D4)]"
-          >
-            <span>
-              {label} qty · {option.quantity}
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                setOptions((current) => current.filter((_, optionIndex) => optionIndex !== index))
-              }
-              className="cursor-pointer text-[var(--admin-faint,#737373)] transition-colors hover:text-red-400"
-              title={`Remove ${label.toLowerCase()} quantity ${option.quantity}`}
-              aria-label={`Remove ${label.toLowerCase()} quantity ${option.quantity}`}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ))
-      )}
-    </div>
-  );
 
   const stats = useMemo(() => {
     const now = Date.now();
@@ -640,6 +831,8 @@ const DealsPage = () => {
   const renderDealDetailBody = (deal) => {
     const branches = dealBranches(deal);
     const schedule = dealScheduleState(deal);
+    const variants = Array.isArray(deal.variants) && deal.variants.length ? deal.variants : [];
+    const addons = Array.isArray(deal.addons) ? deal.addons : [];
     return (
       <div className="space-y-4">
         <div className="grid gap-x-6 sm:grid-cols-2">
@@ -681,14 +874,76 @@ const DealsPage = () => {
         </div>
 
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <MetaChip label="Original" value={formatPrice(deal.originalPrice || 0)} />
-          <MetaChip label="Deal price" value={formatPrice(deal.dealPrice || 0)} />
+          <MetaChip label="List price" value={formatPrice(dealListPrice(deal))} />
+          <MetaChip label="Deal price" value={formatPrice(dealSellPrice(deal))} />
           <MetaChip label="You save" value={formatPrice(dealSavings(deal))} />
           <MetaChip
             label="Discount"
             value={deal.discountLabel || `${dealDiscountPct(deal)}% OFF`}
           />
         </div>
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <MetaChip label="Variants" value={variants.length || "—"} />
+          <MetaChip label="Addons" value={addons.length || "—"} />
+          <MetaChip label="Stock" value={deal.stockQuantity ?? "—"} />
+          <MetaChip label="Max / order" value={deal.maxPerOrder ?? "—"} />
+          <MetaChip label="Calories" value={deal.calories ? String(deal.calories) : "—"} />
+          <MetaChip
+            label="Prep (mins)"
+            value={deal.preparationTime ? String(deal.preparationTime) : "—"}
+          />
+          <MetaChip
+            label="Status"
+            value={deal.availabilityStatus || "—"}
+          />
+          <MetaChip
+            label="Hours"
+            value={
+              deal.availableFrom && deal.availableTo
+                ? `${deal.availableFrom} – ${deal.availableTo}`
+                : "—"
+            }
+          />
+        </div>
+
+        {(deal.availableDays || []).length > 0 ? (
+          <div>
+            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
+              Available days
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {(deal.availableDays || []).map((day) => (
+                <span
+                  key={day}
+                  className="rounded-lg border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0D0F12)] px-2 py-1 text-[11px] font-bold capitalize text-[var(--admin-muted,#D4D4D4)]"
+                >
+                  {day}
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {(deal.allergens || []).length > 0 ? (
+          <div>
+            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
+              Allergens
+            </p>
+            <p className="text-sm text-[var(--admin-muted,#D4D4D4)]">
+              {(deal.allergens || []).join(", ")}
+            </p>
+          </div>
+        ) : null}
+
+        {deal.notes ? (
+          <div>
+            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
+              Notes
+            </p>
+            <p className="text-sm text-[var(--admin-muted,#D4D4D4)]">{deal.notes}</p>
+          </div>
+        ) : null}
 
         <div>
           <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
@@ -718,36 +973,96 @@ const DealsPage = () => {
 
         <div className={`${SURFACE} p-3`}>
           <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-            Items ({(deal.items || []).length})
+            Variants ({variants.length})
           </p>
-          {(deal.items || []).length === 0 ? (
+          {variants.length === 0 ? (
+            <p className="text-xs text-[var(--admin-faint,#737373)]">None</p>
+          ) : (
+            <ul className="space-y-3">
+              {variants.map((variant, index) => {
+                const list = variantItemsSubtotal(variant);
+                const sell = variantFinalPrice(variant);
+                const discount =
+                  variant.discount ?? variant.discountPercent ?? dealDiscountPct(deal);
+                return (
+                  <li
+                    key={`${variant.sku || variant.name}-${index}`}
+                    className="rounded-lg border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-[var(--admin-text,#fff)]">
+                          {variant.name || variant.size || `Variant ${index + 1}`}
+                          {variant.portion ? ` · ${variant.portion}` : ""}
+                        </p>
+                        <p className="text-[10px] text-[var(--admin-faint,#737373)]">
+                          {variant.size && variant.size !== variant.name ? `Size: ${variant.size}` : ""}
+                          {variant.sku ? ` · SKU: ${variant.sku}` : ""}
+                          {variant.isActive === false ? " · inactive" : ""}
+                        </p>
+                      </div>
+                      <p className="text-xs font-bold text-emerald-400">
+                        {formatPrice(sell)}
+                        {list > sell ? (
+                          <span className="ml-1.5 font-normal text-[var(--admin-faint,#737373)] line-through">
+                            {formatPrice(list)}
+                          </span>
+                        ) : null}
+                        {Number(discount) > 0 ? (
+                          <span className="ml-1.5 text-[10px] text-[var(--admin-subtle,#A3A3A3)]">
+                            {Math.round(Number(discount))}% off
+                          </span>
+                        ) : null}
+                      </p>
+                    </div>
+                    {(variant.items || []).length > 0 ? (
+                      <ul className="mt-2 space-y-1 border-t border-[var(--admin-border,#292D35)] pt-2">
+                        {(variant.items || []).map((item, itemIndex) => (
+                          <li
+                            key={`${item.name}-${itemIndex}`}
+                            className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--admin-muted,#D4D4D4)]"
+                          >
+                            <span>
+                              {item.quantity ?? 1} × {item.name}
+                            </span>
+                            <span className="tabular-nums">
+                              {formatPrice(
+                                (Number(item.price) || 0) * (Number(item.quantity) || 1)
+                              )}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-2 text-[10px] text-[var(--admin-faint,#737373)]">No items</p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        <div className={`${SURFACE} p-3`}>
+          <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
+            Addons ({addons.length})
+          </p>
+          {addons.length === 0 ? (
             <p className="text-xs text-[var(--admin-faint,#737373)]">None</p>
           ) : (
             <ul className="space-y-2">
-              {(deal.items || []).map((item, index) => (
+              {addons.map((addon, index) => (
                 <li
-                  key={`${item.id || item.name}-${index}`}
-                  className="rounded-lg border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] px-3 py-2 text-xs text-[var(--admin-muted,#D4D4D4)]"
+                  key={`${addon.name}-${index}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] px-3 py-2 text-xs text-[var(--admin-muted,#D4D4D4)]"
                 >
-                  <div className="font-bold text-[var(--admin-text,#fff)]">
-                    {item.quantity} × {item.name}
-                  </div>
-                  <div className="mt-1 font-mono text-[10px] text-[var(--admin-faint,#737373)]">
-                    itemId: {item.id || "—"} · productId: {item.productId ?? "null"}
-                  </div>
-                  {[
-                    ...(item.sizes || []).map((option) => `Size qty: ${option.quantity}`),
-                    ...(item.addons || []).map((option) => `Addon qty: ${option.quantity}`),
-                    ...(item.extras || []).map((option) => `Extra qty: ${option.quantity}`)
-                  ].length > 0 && (
-                    <div className="mt-1 text-[10px] text-[var(--admin-subtle,#A3A3A3)]">
-                      {[
-                        ...(item.sizes || []).map((option) => `Size qty: ${option.quantity}`),
-                        ...(item.addons || []).map((option) => `Addon qty: ${option.quantity}`),
-                        ...(item.extras || []).map((option) => `Extra qty: ${option.quantity}`)
-                      ].join(" · ")}
-                    </div>
-                  )}
+                  <span className="font-bold text-[var(--admin-text,#fff)]">{addon.name}</span>
+                  <span className="text-[10px] text-[var(--admin-faint,#737373)]">
+                    {formatPrice(addon.price || 0)}
+                    {addon.isRequired ? " · required" : ""}
+                    {addon.isActive === false ? " · off" : ""}
+                    {addon.maxQuantity ? ` · max ${addon.maxQuantity}` : ""}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -845,7 +1160,7 @@ const DealsPage = () => {
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-[var(--admin-subtle,#A3A3A3)] sm:text-sm">
-                  Build the offer step by step — basics, pricing, schedule, then combo items.
+                  Build the offer step by step — basics, variants, addons, availability, then publish.
                 </p>
               </div>
             </div>
@@ -927,8 +1242,38 @@ const DealsPage = () => {
                       <input
                         required
                         value={form.name}
-                        onChange={(event) => setForm({ ...form, name: event.target.value })}
+                        onChange={(event) => {
+                          const name = event.target.value;
+                          setForm((current) => ({
+                            ...current,
+                            name,
+                            slug: slugTouched ? current.slug : slugifyDeal(name)
+                          }));
+                        }}
                         placeholder="e.g. Family Burger Deal"
+                        className={INPUT}
+                      />
+                    </label>
+
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Slug
+                      <input
+                        value={form.slug}
+                        onChange={(event) => {
+                          setSlugTouched(true);
+                          setForm({ ...form, slug: event.target.value });
+                        }}
+                        placeholder="family-burger-deal"
+                        className={INPUT}
+                      />
+                    </label>
+
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      SKU
+                      <input
+                        value={form.sku}
+                        onChange={(event) => setForm({ ...form, sku: event.target.value })}
+                        placeholder="DEAL-001"
                         className={INPUT}
                       />
                     </label>
@@ -939,19 +1284,20 @@ const DealsPage = () => {
                         <input
                           type="checkbox"
                           checked={form.showAllBranches === true}
-                          onChange={(event) =>
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            const fallback = liveBranches[0];
+                            const fallbackLabel =
+                              fallback?.city || fallback?.shortName || fallback?.name || "";
                             setForm({
                               ...form,
-                              showAllBranches: event.target.checked,
-                              branchName: event.target.checked
+                              showAllBranches: checked,
+                              branchId: checked ? "" : form.branchId || fallback?.id || "",
+                              branchName: checked
                                 ? ""
-                                : form.branchName ||
-                                  branchName ||
-                                  liveBranches[0]?.city ||
-                                  liveBranches[0]?.name ||
-                                  ""
-                            })
-                          }
+                                : form.branchName || branchName || fallbackLabel
+                            });
+                          }}
                           className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
                         />
                         <span className="text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
@@ -960,28 +1306,29 @@ const DealsPage = () => {
                       </label>
                       <select
                         disabled={form.showAllBranches === true}
-                        value={form.showAllBranches ? "" : form.branchName || ""}
-                        onChange={(event) =>
+                        value={form.showAllBranches ? "" : form.branchId || ""}
+                        onChange={(event) => {
+                          const branch = liveBranches.find((row) => row.id === event.target.value);
+                          if (!branch) return;
+                          const label = branch.city || branch.shortName || branch.name;
                           setForm({
                             ...form,
                             showAllBranches: false,
-                            branchName: event.target.value
-                          })
-                        }
+                            branchId: branch.id,
+                            branchName: label
+                          });
+                        }}
                         className={`${INPUT} disabled:cursor-not-allowed disabled:opacity-50`}
                       >
                         <option value="">Select branch…</option>
-                        {liveBranches.map((branch) => {
-                          const value = branch.city || branch.shortName || branch.name;
-                          return (
-                            <option key={branch.id} value={value}>
-                              {branch.name}
-                              {branch.branchCode || branch.shortName
-                                ? ` (${branch.branchCode || branch.shortName})`
-                                : ""}
-                            </option>
-                          );
-                        })}
+                        {liveBranches.map((branch) => (
+                          <option key={branch.id} value={branch.id}>
+                            {branch.name}
+                            {branch.branchCode || branch.shortName
+                              ? ` (${branch.branchCode || branch.shortName})`
+                              : ""}
+                          </option>
+                        ))}
                       </select>
                       <p className="text-[11px] text-[var(--admin-faint,#737373)]">
                         {form.showAllBranches
@@ -994,15 +1341,28 @@ const DealsPage = () => {
                       Short Description *
                       <textarea
                         required
-                        rows={3}
+                        rows={2}
                         value={form.shortDescription}
                         onChange={(event) =>
                           setForm({ ...form, shortDescription: event.target.value })
                         }
                         placeholder="2 Burgers + Fries + 2 Drinks"
-                        className={`${INPUT} min-h-[5rem] resize-y`}
+                        className={`${INPUT} min-h-[4rem] resize-y`}
                       />
                     </label>
+
+                    {/* <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)] sm:col-span-2">
+                      Full Description
+                      <textarea
+                        rows={3}
+                        value={form.description}
+                        onChange={(event) =>
+                          setForm({ ...form, description: event.target.value })
+                        }
+                        placeholder="What's included, serving size, dine-in notes…"
+                        className={`${INPUT} min-h-[5rem] resize-y`}
+                      />
+                    </label> */}
 
                     <div className="sm:col-span-2">
                       <CatalogImageField
@@ -1021,128 +1381,520 @@ const DealsPage = () => {
 
               {editorStep === 1 && (
                 <div className="animate-in fade-in space-y-4 duration-200">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                      Original Price *
-                      <input
-                        required
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={form.originalPrice}
-                        onChange={(event) =>
-                          setForm({ ...form, originalPrice: event.target.value })
-                        }
-                        placeholder="1200"
-                        className={INPUT}
-                      />
-                    </label>
-                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                      Deal Price *
-                      <input
-                        required
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={form.dealPrice}
-                        onChange={(event) => setForm({ ...form, dealPrice: event.target.value })}
-                        placeholder="899"
-                        className={INPUT}
-                      />
-                    </label>
-                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                      Display Order
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={form.displayOrder}
-                        onChange={(event) =>
-                          setForm({ ...form, displayOrder: event.target.value })
-                        }
-                        className={INPUT}
-                      />
-                    </label>
-                    <div className="rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0F1217)]/80 p-3.5">
-                      <p className="mb-2 text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">Savings</p>
-                      <p className="font-['Outfit',sans-serif] text-2xl font-black text-[var(--admin-text,#fff)]">
-                        {previewDiscountPct}%
-                      </p>
-                      <p className="mt-1 text-[11px] text-[var(--admin-faint,#737373)]">
-                        Customer saves {formatPrice(Math.max(0, previewOriginal - previewDeal))}
-                      </p>
-                    </div>
-                  </div>
-
-                  <fieldset className="space-y-2">
-                    <legend className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">Deal Tag</legend>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label
-                        className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 transition-colors ${
-                          form.tags.length === 0
-                            ? "border-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_10%,transparent)]"
-                            : "border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] hover:border-[var(--admin-hover,#3A404A)]"
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="deal-tag"
-                          checked={form.tags.length === 0}
-                          onChange={() => setForm({ ...form, tags: [] })}
-                          className="border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
-                        />
-                        <span className="text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
-                          No tag
-                        </span>
-                      </label>
-                      {RESTAURANT_DEAL_TAGS.map((tag) => (
-                        <label
-                          key={tag.value}
-                          className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 transition-colors ${
-                            form.tags[0] === tag.value
-                              ? "border-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_10%,transparent)]"
-                              : "border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] hover:border-[var(--admin-hover,#3A404A)]"
-                          }`}
+                  <p className="text-[11px] text-[var(--admin-faint,#737373)]">
+                    Each variant is a size option with combo line items. Subtotal and final price are
+                    computed from item prices and the variant discount %.
+                  </p>
+                  <div className="space-y-4">
+                    {(form.variants || []).map((variant, variantIndex) => {
+                      const subtotal = variantItemsSubtotal(variant);
+                      const finalPrice = variantFinalPrice(variant);
+                      return (
+                        <div
+                          key={`variant-${variantIndex}-${variant.sku || variant.name}`}
+                          className={`${SURFACE} space-y-3 p-3.5 sm:p-4`}
                         >
-                          <input
-                            type="radio"
-                            name="deal-tag"
-                            checked={form.tags[0] === tag.value}
-                            onChange={() => setForm({ ...form, tags: [tag.value] })}
-                            className="border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
-                          />
-                          <span className="text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
-                            {tag.label}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </fieldset>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-black uppercase tracking-wide text-[var(--admin-muted,#D4D4D4)]">
+                              Variant {variantIndex + 1}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                              <span className="text-[var(--admin-faint,#737373)]">
+                                Subtotal{" "}
+                                <span className="font-bold text-[var(--admin-text,#fff)]">
+                                  {formatPrice(subtotal)}
+                                </span>
+                              </span>
+                              <span className="text-[var(--admin-faint,#737373)]">
+                                Final{" "}
+                                <span className="font-bold text-emerald-400">
+                                  {formatPrice(finalPrice)}
+                                </span>
+                              </span>
+                              {(form.variants || []).length > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setForm((current) => ({
+                                      ...current,
+                                      variants: current.variants.filter(
+                                        (_, index) => index !== variantIndex
+                                      )
+                                    }))
+                                  }
+                                  className="cursor-pointer font-bold text-red-400"
+                                >
+                                  Remove variant
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Name
+                              <input
+                                value={variant.name}
+                                onChange={(event) =>
+                                  updateVariantAt(variantIndex, "name", event.target.value)
+                                }
+                                placeholder="Regular"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Size
+                              <input
+                                value={variant.size}
+                                onChange={(event) =>
+                                  updateVariantAt(variantIndex, "size", event.target.value)
+                                }
+                                placeholder="Large"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Portion
+                              <input
+                                value={variant.portion}
+                                onChange={(event) =>
+                                  updateVariantAt(variantIndex, "portion", event.target.value)
+                                }
+                                placeholder="2 persons"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Discount %
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="0.1"
+                                value={variant.discount}
+                                onChange={(event) =>
+                                  updateVariantAt(variantIndex, "discount", event.target.value)
+                                }
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              SKU
+                              <input
+                                value={variant.sku}
+                                onChange={(event) =>
+                                  updateVariantAt(variantIndex, "sku", event.target.value)
+                                }
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="flex cursor-pointer items-end gap-2 text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              <input
+                                type="checkbox"
+                                checked={variant.isActive !== false}
+                                onChange={(event) =>
+                                  updateVariantAt(variantIndex, "isActive", event.target.checked)
+                                }
+                                className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
+                              />
+                              Active
+                            </label>
+                          </div>
+                          <div className="space-y-2">
+                            <CatalogImageField
+                              label="Variant image"
+                              imageUrl={variant.image}
+                              showUrlInput
+                              onImageChange={(url) =>
+                                updateVariantAt(variantIndex, "image", url)
+                              }
+                              uploadType="product"
+                              frontendDomainUrl={domain}
+                              onError={(message) => addToast("Upload Failed", message, "error")}
+                            />
+                          </div>
 
-                  <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0F1217)]/80 p-3.5">
-                    <input
-                      type="checkbox"
-                      checked={form.isActive}
-                      onChange={(event) => setForm({ ...form, isActive: event.target.checked })}
-                      className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
-                    />
-                    <span className="text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
-                      Active & displayed on website
-                    </span>
-                  </label>
+                          <div className="space-y-2 border-t border-[var(--admin-border,#292D35)] pt-3">
+                            <p className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Combo items ({(variant.items || []).length})
+                            </p>
+                            {(variant.items || []).length === 0 ? (
+                              <p className="rounded-xl border border-dashed border-[var(--admin-border,#292D35)] px-3 py-4 text-center text-[11px] text-[var(--admin-faint,#737373)]">
+                                Add at least one item with name, quantity, and price.
+                              </p>
+                            ) : (
+                              (variant.items || []).map((item, itemIndex) => (
+                                <div
+                                  key={`item-${variantIndex}-${itemIndex}`}
+                                  className="space-y-3 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] p-3"
+                                >
+                                  <div className="grid gap-2 sm:grid-cols-[1fr_72px_100px_auto]">
+                                    <input
+                                      value={item.name}
+                                      onChange={(event) =>
+                                        updateVariantItemAt(
+                                          variantIndex,
+                                          itemIndex,
+                                          "name",
+                                          event.target.value
+                                        )
+                                      }
+                                      placeholder="Item name"
+                                      className={INPUT}
+                                    />
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      value={item.quantity}
+                                      onChange={(event) =>
+                                        updateVariantItemAt(
+                                          variantIndex,
+                                          itemIndex,
+                                          "quantity",
+                                          event.target.value
+                                        )
+                                      }
+                                      placeholder="Qty"
+                                      aria-label="Quantity"
+                                      className={INPUT}
+                                    />
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="0.01"
+                                      value={item.price}
+                                      onChange={(event) =>
+                                        updateVariantItemAt(
+                                          variantIndex,
+                                          itemIndex,
+                                          "price",
+                                          event.target.value
+                                        )
+                                      }
+                                      placeholder="Price"
+                                      className={INPUT}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setForm((current) => ({
+                                          ...current,
+                                          variants: current.variants.map((row, vi) =>
+                                            vi === variantIndex
+                                              ? {
+                                                  ...row,
+                                                  items: (row.items || []).filter(
+                                                    (_, ji) => ji !== itemIndex
+                                                  )
+                                                }
+                                              : row
+                                          )
+                                        }))
+                                      }
+                                      className="flex cursor-pointer items-center justify-center rounded-lg p-2 text-[var(--admin-faint,#737373)] hover:bg-red-500/10 hover:text-red-400"
+                                      title="Remove item"
+                                    >
+                                      <X className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                  <CatalogImageField
+                                    label="Item image"
+                                    imageUrl={item.image}
+                                    showUrlInput={false}
+                                    onImageChange={(url) =>
+                                      updateVariantItemAt(
+                                        variantIndex,
+                                        itemIndex,
+                                        "image",
+                                        url
+                                      )
+                                    }
+                                    uploadType="product"
+                                    frontendDomainUrl={domain}
+                                    onError={(message) =>
+                                      addToast("Upload Failed", message, "error")
+                                    }
+                                  />
+                                </div>
+                              ))
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setForm((current) => ({
+                                  ...current,
+                                  variants: current.variants.map((row, vi) =>
+                                    vi === variantIndex
+                                      ? { ...row, items: [...(row.items || []), emptyItem()] }
+                                      : row
+                                  )
+                                }))
+                              }
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-dashed border-[var(--admin-border,#343943)] px-3 py-2 text-xs font-bold text-[var(--admin-muted,#D4D4D4)] hover:border-[var(--color-admin-accent,#FF5A1F)]"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              Add item
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((current) => ({
+                        ...current,
+                        variants: [...(current.variants || []), emptyVariant()]
+                      }))
+                    }
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--admin-border,#343943)] bg-[var(--admin-surface,#0F1217)]/50 px-4 py-3 text-sm font-bold text-[var(--admin-muted,#D4D4D4)] transition-colors hover:border-[var(--color-admin-accent,#FF5A1F)]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add variant
+                  </button>
                 </div>
               )}
 
               {editorStep === 2 && (
                 <div className="animate-in fade-in space-y-4 duration-200">
+                  <p className="text-[11px] text-[var(--admin-faint,#737373)]">
+                    Optional paid extras customers can add to this deal at checkout.
+                  </p>
+                  {(form.addons || []).length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-[var(--admin-border,#292D35)] px-4 py-6 text-center text-xs text-[var(--admin-faint,#737373)]">
+                      No addons yet. Add optional extras or skip this step.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {(form.addons || []).map((addon, addonIndex) => (
+                        <div
+                          key={`addon-${addonIndex}`}
+                          className={`${SURFACE} grid gap-3 p-3.5 sm:grid-cols-2 lg:grid-cols-4`}
+                        >
+                          <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)] sm:col-span-2">
+                            Name
+                            <input
+                              value={addon.name}
+                              onChange={(event) =>
+                                updateAddonAt(addonIndex, "name", event.target.value)
+                              }
+                              placeholder="Extra cheese"
+                              className={INPUT}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                            Price
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={addon.price}
+                              onChange={(event) =>
+                                updateAddonAt(addonIndex, "price", event.target.value)
+                              }
+                              className={INPUT}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                            Max qty
+                            <input
+                              type="number"
+                              min="1"
+                              value={addon.maxQuantity}
+                              onChange={(event) =>
+                                updateAddonAt(addonIndex, "maxQuantity", event.target.value)
+                              }
+                              className={INPUT}
+                            />
+                          </label>
+                          <div className="flex flex-wrap items-center gap-3 sm:col-span-2 lg:col-span-4">
+                            <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
+                              <input
+                                type="checkbox"
+                                checked={addon.isRequired === true}
+                                onChange={(event) =>
+                                  updateAddonAt(addonIndex, "isRequired", event.target.checked)
+                                }
+                                className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
+                              />
+                              Required
+                            </label>
+                            <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
+                              <input
+                                type="checkbox"
+                                checked={addon.isActive !== false}
+                                onChange={(event) =>
+                                  updateAddonAt(addonIndex, "isActive", event.target.checked)
+                                }
+                                className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
+                              />
+                              Active
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setForm((current) => ({
+                                  ...current,
+                                  addons: current.addons.filter((_, index) => index !== addonIndex)
+                                }))
+                              }
+                              className="cursor-pointer text-xs font-bold text-red-400"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((current) => ({
+                        ...current,
+                        addons: [...(current.addons || []), emptyAddon()]
+                      }))
+                    }
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--admin-border,#343943)] px-4 py-3 text-sm font-bold text-[var(--admin-muted,#D4D4D4)] hover:border-[var(--color-admin-accent,#FF5A1F)]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add addon
+                  </button>
+                </div>
+              )}
+
+              {editorStep === 3 && (
+                <div className="animate-in fade-in space-y-4 duration-200">
+                  <div className="space-y-3">
+                    <p className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">Available days</p>
+                    <div className="flex flex-wrap gap-2">
+                      {ALL_DAYS.map((day) => {
+                        const selected = (form.availableDays || []).includes(day);
+                        return (
+                          <button
+                            key={day}
+                            type="button"
+                            onClick={() =>
+                              setForm((current) => ({
+                                ...current,
+                                availableDays: selected
+                                  ? current.availableDays.filter((row) => row !== day)
+                                  : [...(current.availableDays || []), day]
+                              }))
+                            }
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-xl border px-3 py-2 text-[11px] font-bold capitalize transition-colors ${
+                              selected
+                                ? "border-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_12%,transparent)] text-[var(--admin-text,#fff)]"
+                                : "border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] text-[var(--admin-muted,#D4D4D4)] hover:border-[var(--admin-hover,#3A404A)]"
+                            }`}
+                          >
+                            {selected ? <Check className="h-3 w-3" /> : null}
+                            {day.slice(0, 3)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="grid gap-4 sm:grid-cols-2">
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Available from
+                      <input
+                        type="time"
+                        value={form.availableFrom}
+                        onChange={(event) =>
+                          setForm({ ...form, availableFrom: event.target.value })
+                        }
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Available to
+                      <input
+                        type="time"
+                        value={form.availableTo}
+                        onChange={(event) => setForm({ ...form, availableTo: event.target.value })}
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Availability status
+                      <select
+                        value={form.availabilityStatus}
+                        onChange={(event) =>
+                          setForm({ ...form, availabilityStatus: event.target.value })
+                        }
+                        className={INPUT}
+                      >
+                        <option value="available">Available</option>
+                        <option value="unavailable">Unavailable</option>
+                        <option value="out_of_stock">Out of stock</option>
+                      </select>
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Stock quantity
+                      <input
+                        type="number"
+                        min="0"
+                        value={form.stockQuantity}
+                        onChange={(event) =>
+                          setForm({ ...form, stockQuantity: event.target.value })
+                        }
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Max per order
+                      <input
+                        type="number"
+                        min="1"
+                        value={form.maxPerOrder}
+                        onChange={(event) =>
+                          setForm({ ...form, maxPerOrder: event.target.value })
+                        }
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Calories
+                      <input
+                        type="number"
+                        min="0"
+                        value={form.calories}
+                        onChange={(event) => setForm({ ...form, calories: event.target.value })}
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Prep time (mins)
+                      <input
+                        type="number"
+                        min="0"
+                        value={form.preparationTime}
+                        onChange={(event) =>
+                          setForm({ ...form, preparationTime: event.target.value })
+                        }
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)] sm:col-span-2">
+                      Allergens (comma-separated)
+                      <input
+                        value={form.allergensText}
+                        onChange={(event) =>
+                          setForm({ ...form, allergensText: event.target.value })
+                        }
+                        placeholder="gluten, dairy"
+                        className={INPUT}
+                      />
+                    </label>
                     <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
                       <span className="mb-1 inline-flex items-center gap-1.5">
                         <Calendar className="h-3.5 w-3.5 text-[var(--color-admin-accent,#FF5A1F)]" />
-                        Start Date
+                        Start date
                       </span>
                       <input
-                        type="datetime-local"
+                        type="date"
                         value={form.startDate}
                         onChange={(event) => setForm({ ...form, startDate: event.target.value })}
                         className={INPUT}
@@ -1151,18 +1903,122 @@ const DealsPage = () => {
                     <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
                       <span className="mb-1 inline-flex items-center gap-1.5">
                         <Calendar className="h-3.5 w-3.5 text-[var(--color-admin-accent,#FF5A1F)]" />
-                        End Date
+                        End date
                       </span>
                       <input
-                        type="datetime-local"
+                        type="date"
                         value={form.endDate}
                         onChange={(event) => setForm({ ...form, endDate: event.target.value })}
                         className={INPUT}
                       />
                     </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)] sm:col-span-2">
+                      Notes
+                      <textarea
+                        rows={3}
+                        value={form.notes}
+                        onChange={(event) => setForm({ ...form, notes: event.target.value })}
+                        className={`${INPUT} min-h-[4rem] resize-y`}
+                      />
+                    </label>
                   </div>
+                </div>
+              )}
+
+              {editorStep === 4 && (
+                <div className="animate-in fade-in space-y-4 duration-200">
+                  <fieldset className="space-y-2">
+                    <legend className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">Tags</legend>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {RESTAURANT_DEAL_TAGS.map((tag) => {
+                        const selected = (form.tags || []).includes(tag.value);
+                        return (
+                          <label
+                            key={tag.value}
+                            className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 transition-colors ${
+                              selected
+                                ? "border-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_10%,transparent)]"
+                                : "border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] hover:border-[var(--admin-hover,#3A404A)]"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onChange={() =>
+                                setForm((current) => ({
+                                  ...current,
+                                  tags: selected
+                                    ? current.tags.filter((row) => row !== tag.value)
+                                    : [...(current.tags || []), tag.value]
+                                }))
+                              }
+                              className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
+                            />
+                            <span className="text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
+                              {tag.label}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0F1217)]/80 p-3.5">
+                      <input
+                        type="checkbox"
+                        checked={form.isFeatured}
+                        onChange={(event) =>
+                          setForm({ ...form, isFeatured: event.target.checked })
+                        }
+                        className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
+                      />
+                      <span className="text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
+                        Featured
+                      </span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0F1217)]/80 p-3.5">
+                      <input
+                        type="checkbox"
+                        checked={form.isRecommended}
+                        onChange={(event) =>
+                          setForm({ ...form, isRecommended: event.target.checked })
+                        }
+                        className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
+                      />
+                      <span className="text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
+                        Recommended
+                      </span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0F1217)]/80 p-3.5">
+                      <input
+                        type="checkbox"
+                        checked={form.isActive}
+                        onChange={(event) => setForm({ ...form, isActive: event.target.checked })}
+                        className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
+                      />
+                      <span className="text-[12px] font-semibold text-[var(--admin-muted,#D4D4D4)]">
+                        Active on website
+                      </span>
+                    </label>
+                  </div>
+
+                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                    Display order
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={form.displayOrder}
+                      onChange={(event) =>
+                        setForm({ ...form, displayOrder: event.target.value })
+                      }
+                      className={INPUT}
+                    />
+                  </label>
+
                   <label className="block text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                    Terms & Conditions
+                    Terms & conditions
                     <textarea
                       rows={4}
                       value={form.termsAndConditions}
@@ -1173,155 +2029,6 @@ const DealsPage = () => {
                       className={`${INPUT} min-h-[7rem] resize-y`}
                     />
                   </label>
-                  <p className="rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0F1217)]/80 px-3.5 py-3 text-[11px] leading-relaxed text-[var(--admin-faint,#737373)]">
-                    Leave dates empty for an open-ended deal. End date can be date-only or date-time.
-                  </p>
-                </div>
-              )}
-
-              {editorStep === 3 && (
-                <div className="animate-in fade-in space-y-4 duration-200">
-                  <div className="space-y-3 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#101216)] p-3.5">
-                    <p className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">Add combo item *</p>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_auto]">
-                      <input
-                        value={newItemName}
-                        onChange={(event) => setNewItemName(event.target.value)}
-                        placeholder="Item name (e.g. Burger)"
-                        className={INPUT}
-                      />
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={newItemQuantity}
-                        onChange={(event) => setNewItemQuantity(event.target.value)}
-                        placeholder="Qty"
-                        className={INPUT}
-                        aria-label="Item quantity"
-                      />
-                      <button
-                        type="button"
-                        onClick={addItem}
-                        disabled={!newItemName.trim()}
-                        title="Add item to deal"
-                        className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--color-admin-accent,#FF5A1F)] px-3 py-2 text-sm font-bold text-white transition-all hover:-translate-y-0.5 hover:bg-[var(--color-admin-accent-hover,#E04810)] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <Plus className="h-4 w-4" />
-                        Add
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                      {[
-                        {
-                          label: "Size",
-                          value: sizeQuantity,
-                          setValue: setSizeQuantity,
-                          options: sizeOptions,
-                          setOptions: setSizeOptions
-                        },
-                        {
-                          label: "Add-on",
-                          value: addonQuantity,
-                          setValue: setAddonQuantity,
-                          options: addonOptions,
-                          setOptions: setAddonOptions
-                        },
-                        {
-                          label: "Extra",
-                          value: extraQuantity,
-                          setValue: setExtraQuantity,
-                          options: extraOptions,
-                          setOptions: setExtraOptions
-                        }
-                      ].map((group) => (
-                        <div
-                          key={group.label}
-                          className="space-y-2 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-elevated,#14171C)] p-3"
-                        >
-                          <label className="block text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                            {group.label} quantities
-                          </label>
-                          <div className="flex gap-2">
-                            <input
-                              type="number"
-                              min="1"
-                              step="1"
-                              value={group.value}
-                              onChange={(event) => group.setValue(event.target.value)}
-                              placeholder="Qty"
-                              className={`${INPUT} min-w-0`}
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                addQuantityOption(group.value, group.setOptions, () =>
-                                  group.setValue("")
-                                )
-                              }
-                              title={`Add ${group.label.toLowerCase()} quantity`}
-                              className="cursor-pointer rounded-xl bg-[var(--admin-hover,#252830)] px-3 text-xs font-bold text-white transition-colors hover:bg-[var(--color-admin-accent,#FF5A1F)]"
-                            >
-                              Add
-                            </button>
-                          </div>
-                          {renderOptionQuantities(group.label, group.options, group.setOptions)}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <p className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                      Items in this deal ({form.items.length})
-                    </p>
-                    {form.items.length === 0 ? (
-                      <p className="rounded-xl border border-dashed border-[var(--admin-border,#292D35)] px-4 py-6 text-center text-xs text-[var(--admin-faint,#737373)]">
-                        No items yet. Add at least one combo item before publishing.
-                      </p>
-                    ) : (
-                      form.items.map((item, index) => (
-                        <div
-                          key={`${item.name}-${index}`}
-                          className="flex items-start justify-between gap-3 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-hover,#1D2128)] px-3.5 py-3"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold text-[var(--admin-text,#fff)]">
-                              {item.quantity} × {item.name}
-                            </p>
-                            <p className="mt-1 text-[11px] leading-relaxed text-[var(--admin-faint,#737373)]">
-                              {[
-                                ...(item.sizes || []).map(
-                                  (option) => `Size qty ${option.quantity}`
-                                ),
-                                ...(item.addons || []).map(
-                                  (option) => `Add-on qty ${option.quantity}`
-                                ),
-                                ...(item.extras || []).map(
-                                  (option) => `Extra qty ${option.quantity}`
-                                )
-                              ].join(" · ") || "No size / add-on / extra quantities"}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setForm({
-                                ...form,
-                                items: form.items.filter((_, itemIndex) => itemIndex !== index)
-                              })
-                            }
-                            className="cursor-pointer rounded-lg p-1.5 text-[var(--admin-faint,#737373)] transition-colors hover:bg-red-500/10 hover:text-red-400"
-                            title={`Remove ${item.name}`}
-                            aria-label={`Remove ${item.name}`}
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
                 </div>
               )}
 
@@ -1335,10 +2042,10 @@ const DealsPage = () => {
                   <ArrowLeft className="h-4 w-4" />
                   Back
                 </button>
-                {editorStep < 3 ? (
+                {editorStep < 4 ? (
                   <button
                     type="button"
-                    onClick={() => setEditorStep((step) => (step < 3 ? step + 1 : step))}
+                    onClick={() => setEditorStep((step) => (step < 4 ? step + 1 : step))}
                     className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--color-admin-accent,#FF5A1F)] px-4 py-2.5 text-sm font-bold text-white transition-all hover:bg-[var(--color-admin-accent-hover,#E04810)]"
                   >
                     Continue
@@ -1420,7 +2127,12 @@ const DealsPage = () => {
                   >
                     {form.isActive ? "Active" : "Inactive"}
                   </span>
-                  <span className="truncate">{form.items.length} item{form.items.length === 1 ? "" : "s"}</span>
+                  <span className="truncate">
+                    {(form.variants || []).length} variant
+                    {(form.variants || []).length === 1 ? "" : "s"} · {previewItemCount} item
+                    {previewItemCount === 1 ? "" : "s"} · {(form.addons || []).length} addon
+                    {(form.addons || []).length === 1 ? "" : "s"}
+                  </span>
                   <span className="ml-auto tabular-nums">Order {form.displayOrder || 1}</span>
                 </div>
               </div>
@@ -1740,6 +2452,12 @@ const DealsPage = () => {
             const branches = dealBranches(deal);
             const expanded = expandedId === deal.id;
             const pct = dealDiscountPct(deal);
+            const variantCount = Array.isArray(deal.variants) ? deal.variants.length : 0;
+            const cardItems = (
+              Array.isArray(deal.variants) && deal.variants.length
+                ? deal.variants.flatMap((variant) => variant.items || [])
+                : deal.items || []
+            );
             return (
               <article
                 key={deal.id}
@@ -1780,15 +2498,18 @@ const DealsPage = () => {
                   <div className="flex flex-wrap items-end justify-between gap-2">
                     <div>
                       <p className="text-lg font-black tabular-nums text-[var(--admin-text,#fff)]">
-                        {formatPrice(deal.dealPrice)}
+                        {formatPrice(dealSellPrice(deal))}
                       </p>
                       <p className="text-[11px] text-[var(--admin-faint,#737373)] line-through">
-                        {formatPrice(deal.originalPrice)}
+                        {formatPrice(dealListPrice(deal))}
                       </p>
                     </div>
                     <div className="text-right text-[10px] font-bold text-[var(--admin-faint,#737373)]">
                       <div>Save {formatPrice(dealSavings(deal))}</div>
-                      <div>Order #{deal.displayOrder ?? deal.sort ?? "—"}</div>
+                      <div>
+                        {variantCount} variant{variantCount === 1 ? "" : "s"} · Order #
+                        {deal.displayOrder ?? deal.sort ?? "—"}
+                      </div>
                     </div>
                   </div>
 
@@ -1808,14 +2529,14 @@ const DealsPage = () => {
                   </div>
 
                   <div className="space-y-1 text-xs text-[var(--admin-muted,#D4D4D4)]">
-                    {(deal.items || []).slice(0, 3).map((item, index) => (
+                    {cardItems.slice(0, 3).map((item, index) => (
                       <div key={`${item.name}-${index}`}>
                         {item.quantity} × {item.name}
                       </div>
                     ))}
-                    {(deal.items || []).length > 3 && (
+                    {cardItems.length > 3 && (
                       <div className="text-[10px] text-[var(--admin-faint,#737373)]">
-                        +{(deal.items || []).length - 3} more items
+                        +{cardItems.length - 3} more items
                       </div>
                     )}
                   </div>
@@ -1916,6 +2637,7 @@ const DealsPage = () => {
             const branches = dealBranches(deal);
             const expanded = expandedId === deal.id;
             const pct = dealDiscountPct(deal);
+            const variantCount = Array.isArray(deal.variants) ? deal.variants.length : 0;
             return (
               <div
                 key={deal.id}
@@ -1951,10 +2673,13 @@ const DealsPage = () => {
                     </p>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-black text-[var(--admin-text,#fff)]">
-                        {formatPrice(deal.dealPrice)}
+                        {formatPrice(dealSellPrice(deal))}
                       </span>
                       <span className="text-[var(--admin-faint,#737373)] line-through">
-                        {formatPrice(deal.originalPrice)}
+                        {formatPrice(dealListPrice(deal))}
+                      </span>
+                      <span className="text-[var(--admin-faint,#737373)]">
+                        {variantCount} variant{variantCount === 1 ? "" : "s"}
                       </span>
                       <span className="text-[var(--admin-faint,#737373)]">
                         {deal.showAllBranches

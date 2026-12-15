@@ -8,9 +8,16 @@ async function proxyDealsRequest(request, path, method, publicRequest = false) {
     );
   }
   const target = new URL(`${API_BASE_URL.replace(/\/$/, "")}/api/restaurant/deals${path}`);
-  for (const key of ["domain", "branchName"]) {
+  for (const key of ["domain", "frontendDomainUrl", "branchName", "branchId"]) {
     const value = request.nextUrl.searchParams.get(key);
     if (value) target.searchParams.set(key, value);
+  }
+  // Back-compat: some callers send domain, backend may expect frontendDomainUrl.
+  if (!target.searchParams.get("frontendDomainUrl") && target.searchParams.get("domain")) {
+    target.searchParams.set("frontendDomainUrl", target.searchParams.get("domain"));
+  }
+  if (!target.searchParams.get("domain") && target.searchParams.get("frontendDomainUrl")) {
+    target.searchParams.set("domain", target.searchParams.get("frontendDomainUrl"));
   }
   let body;
   if (method === "POST" || method === "PUT") {

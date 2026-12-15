@@ -11,6 +11,7 @@ import { ProductDetailModal } from '@/components/Customer/ProductDetailModal';
 import { CartDrawer } from '@/components/Customer/CartDrawer';
 import { DealsSection } from '@/components/Customer/DealsSection';
 import { DealsWelcomeModal } from '@/components/Customer/DealsWelcomeModal';
+import { mapDealToStorefrontProduct } from '@/shared/lib/restaurantDealsApi';
 import { BrandStory } from '@/components/Customer/BrandStory';
 import { HowItWorks } from '@/components/Customer/HowItWorks';
 import { Testimonials } from '@/components/Customer/Testimonials';
@@ -764,20 +765,18 @@ const CustomerSite = ({ onOpenAdmin }) => {
       setIsCartMutating(false);
     }
   };
+  const openDealProductModal = (dealOrProduct) => {
+    if (!dealOrProduct) return;
+    const product =
+      dealOrProduct.isDeal === true && Array.isArray(dealOrProduct.variants)
+        ? dealOrProduct
+        : mapDealToStorefrontProduct(dealOrProduct);
+    if (!product) return;
+    setSelectedProductForModal(product);
+  };
   const handleClaimDeal = (deal) => {
-    const dealProduct = {
-      id: deal.id,
-      name: deal.name,
-      category: "deals",
-      price: deal.dealPrice,
-      originalPrice: deal.originalPrice > deal.dealPrice ? deal.originalPrice : void 0,
-      rating: 5,
-      reviewsCount: 0,
-      description: deal.shortDescription,
-      image: deal.image
-    };
-    void handleAddToCart(dealProduct, 1);
-    addToast("Deal Combo Claimed!", `${deal.name} added (${formatPrice(deal.dealPrice)})`, "success");
+    openDealProductModal(deal);
+    setIsDealsWelcomeOpen(false);
   };
   const handleToggleFavorite = (productId, e) => {
     e.stopPropagation();
@@ -1209,6 +1208,11 @@ const CustomerSite = ({ onOpenAdmin }) => {
   }
         <DealsSection
     branch={isClientReady && locationConfirmed ? currentBranch : null}
+    branchId={
+      isClientReady && locationConfirmed
+        ? branchSelection.branchId || currentBranch?.id || ""
+        : ""
+    }
     branchName={
       process.env.NEXT_PUBLIC_RESTAURANT_BRANCH_NAME ||
       (isClientReady && locationConfirmed
@@ -1220,7 +1224,10 @@ const CustomerSite = ({ onOpenAdmin }) => {
         : "")
     }
     enabled={isClientReady && locationConfirmed}
-    onClaimDeal={handleClaimDeal}
+    favorites={favorites}
+    onToggleFavorite={handleToggleFavorite}
+    onSelectDeal={openDealProductModal}
+    onQuickAddDeal={(product) => openDealProductModal(product)}
   />
 
         {
@@ -1296,6 +1303,7 @@ const CustomerSite = ({ onOpenAdmin }) => {
         isOpen={isDealsWelcomeOpen && !isLocationModalOpen}
         onClose={() => setIsDealsWelcomeOpen(false)}
         branch={currentBranch}
+        branchId={branchSelection.branchId || currentBranch?.id || ""}
         branchName={
           branchSelection.branchName ||
           currentBranch?.name ||

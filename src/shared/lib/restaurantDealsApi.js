@@ -130,24 +130,142 @@ function mapDealTags(rawTags) {
     .filter(Boolean);
 }
 
+function mapDealItem(item) {
+  const itemRecord = asRecord(item);
+  if (!itemRecord) return null;
+  const name = readText(itemRecord, ["name"]);
+  if (!name) return null;
+  const quantity = Math.max(1, readNumber(itemRecord, ["quantity"], 1));
+  const price = readNumber(itemRecord, ["price"], 0);
+  const lineTotal = readNumber(itemRecord, ["lineTotal"], price * quantity);
+  const productIdRaw = itemRecord.productId;
+  return {
+    id: readId(itemRecord) || undefined,
+    name,
+    quantity,
+    price,
+    image: readText(itemRecord, ["image", "imageUrl"]),
+    lineTotal,
+    productId:
+      productIdRaw === null || productIdRaw === undefined
+        ? null
+        : readText(itemRecord, ["productId", "product_id"]) || null
+  };
+}
+
+function mapDealVariant(variant, index = 0) {
+  const row = asRecord(variant);
+  if (!row) return null;
+  const name = readText(row, ["name", "size", "title"]);
+  if (!name) return null;
+  const items = (Array.isArray(row.items) ? row.items : [])
+    .map(mapDealItem)
+    .filter(Boolean);
+  const itemsSubtotal =
+    readNumber(row, ["itemsSubtotal", "price"], NaN) ||
+    items.reduce((sum, item) => sum + (Number(item.lineTotal) || Number(item.price) * Number(item.quantity)), 0);
+  const listPrice = readNumber(row, ["price"], itemsSubtotal);
+  const discount = readNumber(row, ["discount", "discountPercent"], 0);
+  const finalPrice = readNumber(
+    row,
+    ["finalPrice"],
+    Math.round(listPrice * (1 - Math.min(100, Math.max(0, discount)) / 100) * 100) / 100
+  );
+  const hasDiscount = readBoolean(row, ["hasDiscount"], discount > 0 && finalPrice < listPrice);
+  return {
+    id: readId(row) || `variant-${index}`,
+    name,
+    size: readText(row, ["size"]) || name,
+    portion: readText(row, ["portion"]),
+    image: readText(row, ["image", "imageUrl"]),
+    price: listPrice,
+    discount,
+    discountPercent: readNumber(row, ["discountPercent"], discount),
+    discountAmount: readNumber(row, ["discountAmount"], Math.max(0, listPrice - finalPrice)),
+    finalPrice,
+    hasDiscount,
+    itemsSubtotal: readNumber(row, ["itemsSubtotal"], itemsSubtotal),
+    sku: readText(row, ["sku"]),
+    isActive: readBoolean(row, ["isActive"], true),
+    items
+  };
+}
+
+function mapDealAddon(addon, index = 0) {
+  const row = asRecord(addon);
+  if (!row) return null;
+  const name = readText(row, ["name", "title"]);
+  if (!name) return null;
+  return {
+    id: readId(row) || `addon-${index}`,
+    name,
+    price: readNumber(row, ["price"], 0),
+    image: readText(row, ["image", "imageUrl"]),
+    isActive: readBoolean(row, ["isActive"], true),
+    isRequired: readBoolean(row, ["isRequired"], false),
+    maxQuantity: readNumber(row, ["maxQuantity", "maxQty"], 0) || undefined
+  };
+}
+
 function mapDeal(value) {
   const record = asRecord(value);
   if (!record) return null;
   const id = readId(record);
   if (!id) return null;
 
-  const rawItems = Array.isArray(record.items) ? record.items : [];
   const branchNames = readBranchNames(record);
-  const originalPrice = readNumber(record, ["originalPrice"]);
-  const dealPrice = readNumber(record, ["dealPrice", "price"]);
+  const branchList = Array.isArray(record.branch)
+    ? record.branch
+        .map((entry) => {
+          const row = asRecord(entry);
+          if (!row) return null;
+          const branchId = readId(row);
+          const name = readText(row, ["name", "branchName"]);
+          if (!branchId && !name) return null;
+          return {
+            id: branchId || name,
+            name: name || branchId,
+            slug: readText(row, ["slug"]),
+            branchCode: readText(row, ["branchCode", "shortName", "code"])
+          };
+        })
+        .filter(Boolean)
+    : [];
+  const variants = (Array.isArray(record.variants) ? record.variants : [])
+    .map(mapDealVariant)
+    .filter(Boolean);
+  const addons = (Array.isArray(record.addons) ? record.addons : [])
+    .map(mapDealAddon)
+    .filter(Boolean);
+  const legacyItems = (Array.isArray(record.items) ? record.items : [])
+    .map(mapDealItem)
+    .filter(Boolean);
+  const primaryVariant = variants.find((variant) => variant.isActive !== false) || variants[0];
+  const originalPrice = readNumber(
+    record,
+    ["originalPrice"],
+    primaryVariant?.price || 0
+  );
+  const dealPrice = readNumber(
+    record,
+    ["dealPrice", "finalPrice", "price"],
+    primaryVariant?.finalPrice || primaryVariant?.price || 0
+  );
   const discountPercentRaw = readNumber(record, ["discountPercent", "discount"], NaN);
   const discountPercent = Number.isFinite(discountPercentRaw)
     ? discountPercentRaw
-    : originalPrice > 0
-      ? Math.round(((originalPrice - dealPrice) / originalPrice) * 100)
-      : 0;
+    : primaryVariant?.discountPercent ||
+      (originalPrice > 0 && dealPrice >= 0
+        ? Math.round(((originalPrice - dealPrice) / originalPrice) * 100)
+        : 0);
   const tags = mapDealTags(record.tags);
   const displayOrder = readNumber(record, ["displayOrder", "sort"], 1);
+  const availableDays = Array.isArray(record.availableDays)
+    ? record.availableDays.map((day) => String(day).toLowerCase()).filter(Boolean)
+    : [];
+  const allergens = Array.isArray(record.allergens)
+    ? record.allergens.map((item) => String(item || "").trim()).filter(Boolean)
+    : [];
 
   return {
     id,
@@ -155,78 +273,48 @@ function mapDeal(value) {
     businessId: readText(record, ["bussinessId", "businessId", "business_id"]),
     branchId:
       record.branchId === null || record.branchId === undefined
-        ? null
+        ? branchList[0]?.id || null
         : readText(record, ["branchId", "branch_id"]) || null,
-    branchNames,
-    branchName: branchNames[0] || "",
+    branches: branchList,
+    branchNames: branchNames.length ? branchNames : branchList.map((b) => b.name).filter(Boolean),
+    branchName:
+      branchNames[0] || branchList[0]?.name || "",
     showAllBranches: readBoolean(record, ["showAllBranches"]),
     name: readText(record, ["name", "title"]),
     slug: readText(record, ["slug"]),
-    shortDescription: readText(record, ["shortDescription", "description"]),
+    sku: readText(record, ["sku"]),
+    shortDescription: readText(record, ["shortDescription"]),
+    description: readText(record, ["description"]),
     image: readText(record, ["image", "imageUrl"]),
     originalPrice,
     dealPrice,
     discountPercent,
     discountLabel:
       readText(record, ["discountLabel", "offerLabel"]) ||
-      (discountPercent > 0 ? `${discountPercent}% OFF` : ""),
+      (discountPercent > 0 ? `${Math.round(discountPercent)}% OFF` : ""),
+    variants,
+    addons,
+    items: legacyItems.length
+      ? legacyItems
+      : primaryVariant?.items || [],
     startDate: readText(record, ["startDate"]),
     endDate: readText(record, ["endDate"]),
     tags,
     tagKeys: tags.map((tag) => tag.key),
     isActive: readBoolean(record, ["isActive"], true),
+    isFeatured: readBoolean(record, ["isFeatured"], false),
+    isRecommended: readBoolean(record, ["isRecommended"], false),
     termsAndConditions: readText(record, ["termsAndConditions"]),
-    items: rawItems
-      .map((item) => {
-        const itemRecord = asRecord(item);
-        if (!itemRecord) return null;
-        const name = readText(itemRecord, ["name"]);
-        if (!name) return null;
-        const readOptions = (keys) => {
-          const source = keys.map((key) => itemRecord[key]).find(Array.isArray);
-          if (Array.isArray(source)) {
-            return source
-              .map((option) => {
-                const optionRecord = asRecord(option);
-                return optionRecord
-                  ? { quantity: readNumber(optionRecord, ["quantity"], 1) }
-                  : null;
-              })
-              .filter((option) => Boolean(option));
-          }
-          const legacyQuantity = keys
-            .map((key) => itemRecord[key])
-            .find(
-              (entry) =>
-                typeof entry === "number" ||
-                (typeof entry === "string" && entry.trim())
-            );
-          if (typeof legacyQuantity === "number" && legacyQuantity > 0) {
-            return [{ quantity: legacyQuantity }];
-          }
-          if (typeof legacyQuantity === "string" && Number(legacyQuantity) > 0) {
-            return [{ quantity: Number(legacyQuantity) }];
-          }
-          return [];
-        };
-        const sizes = readOptions(["sizes", "size"]);
-        const addons = readOptions(["addons", "addon", "addOn"]);
-        const extras = readOptions(["extras", "extra"]);
-        const productIdRaw = itemRecord.productId;
-        return {
-          id: readId(itemRecord) || undefined,
-          name,
-          quantity: readNumber(itemRecord, ["quantity"], 1),
-          productId:
-            productIdRaw === null || productIdRaw === undefined
-              ? null
-              : readText(itemRecord, ["productId", "product_id"]) || null,
-          ...(sizes.length ? { sizes } : {}),
-          ...(addons.length ? { addons } : {}),
-          ...(extras.length ? { extras } : {})
-        };
-      })
-      .filter((item) => Boolean(item)),
+    availabilityStatus: readText(record, ["availabilityStatus"]) || "available",
+    availableDays,
+    availableFrom: readText(record, ["availableFrom"]),
+    availableTo: readText(record, ["availableTo"]),
+    stockQuantity: readNumber(record, ["stockQuantity"], 0),
+    maxPerOrder: readNumber(record, ["maxPerOrder"], 0),
+    calories: readNumber(record, ["calories"], 0),
+    allergens,
+    preparationTime: readNumber(record, ["preparationTime"], 0),
+    notes: readText(record, ["notes"]),
     displayOrder,
     sort: readNumber(record, ["sort", "displayOrder"], displayOrder),
     createdAt: readText(record, ["createdAt", "created_at", "createdOn"]),
@@ -356,15 +444,139 @@ function getPublicDealBranchName(branchOrName) {
   );
 }
 
-function getPublicRestaurantDeals(domain, branchName) {
+function getPublicRestaurantDeals(domainOrOptions, branchName, branchId) {
+  const options =
+    domainOrOptions && typeof domainOrOptions === "object"
+      ? domainOrOptions
+      : {
+          domain: domainOrOptions,
+          branchName,
+          branchId
+        };
+  const domain = String(
+    options.frontendDomainUrl || options.domain || ""
+  ).trim();
+  const branch =
+    typeof options.branchName === "string"
+      ? options.branchName.trim()
+      : getPublicDealBranchName(options.branchName || options.branch);
+  const id = String(options.branchId || branchId || "").trim();
   const query = new URLSearchParams();
-  if (domain) query.set("domain", String(domain).trim());
-  const branch = typeof branchName === "string" ? branchName.trim() : getPublicDealBranchName(branchName);
+  if (domain) {
+    query.set("domain", domain);
+    query.set("frontendDomainUrl", domain);
+  }
   if (branch) query.set("branchName", branch);
+  if (id) query.set("branchId", id);
   const path = `/api/restaurant/deals/public?${query.toString()}`;
   return oncePerKey(`deals-public:${path}`, () =>
     request(path, "GET", undefined, true)
   );
+}
+
+/** Map public/admin deal → storefront product shape (ProductCard + ProductDetailModal). */
+function mapDealToStorefrontProduct(deal) {
+  if (!deal || typeof deal !== "object") return null;
+  const variants = Array.isArray(deal.variants) ? deal.variants : [];
+  const primary =
+    variants.find((variant) => variant.isActive !== false) || variants[0] || null;
+  const listPrice =
+    Number(primary?.price) ||
+    Number(deal.originalPrice) ||
+    Number(deal.listPrice) ||
+    0;
+  const sellPrice =
+    Number(primary?.finalPrice) ||
+    Number(deal.dealPrice) ||
+    Number(deal.finalPrice) ||
+    listPrice;
+  const discountPercent =
+    Number(primary?.discountPercent ?? primary?.discount) ||
+    Number(deal.discountPercent ?? deal.discount) ||
+    (listPrice > sellPrice && listPrice > 0
+      ? Math.round(((listPrice - sellPrice) / listPrice) * 100)
+      : 0);
+  const tagKeys = Array.isArray(deal.tagKeys)
+    ? deal.tagKeys
+    : (deal.tags || [])
+        .map((tag) => restaurantDealTagKey(tag))
+        .filter(Boolean);
+  const displayTags = Array.isArray(deal.tags)
+    ? deal.tags.map((tag) =>
+        typeof tag === "string"
+          ? { key: tag, label: restaurantDealTagLabel(tag), emoji: "" }
+          : {
+              key: restaurantDealTagKey(tag),
+              label: restaurantDealTagLabel(tag),
+              emoji: tag?.emoji || ""
+            }
+      )
+    : [];
+
+  return {
+    id: deal.id,
+    name: deal.name,
+    slug: deal.slug,
+    sku: deal.sku,
+    category: "deals",
+    categoryName: "Deal",
+    description: deal.description || deal.shortDescription || "",
+    shortDescription: deal.shortDescription || "",
+    image: deal.image,
+    price: sellPrice,
+    finalPrice: sellPrice,
+    listPrice,
+    originalPrice: listPrice > sellPrice ? listPrice : undefined,
+    hasDiscount: discountPercent > 0 && listPrice > sellPrice,
+    discount: discountPercent,
+    discountPercent,
+    discountAmount: Math.max(0, listPrice - sellPrice),
+    variants: variants.map((variant, index) => ({
+      id: variant.id || `deal-variant-${index}`,
+      name: variant.name || variant.size || `Size ${index + 1}`,
+      size: variant.size || variant.name || "",
+      portion: variant.portion || "",
+      image: variant.image || "",
+      listPrice: Number(variant.price) || 0,
+      price: Number(variant.finalPrice) || Number(variant.price) || 0,
+      finalPrice: Number(variant.finalPrice) || Number(variant.price) || 0,
+      originalPrice: Number(variant.price) || 0,
+      discount: Number(variant.discount) || 0,
+      discountPercent: Number(variant.discountPercent ?? variant.discount) || 0,
+      discountAmount: Number(variant.discountAmount) || 0,
+      hasDiscount: variant.hasDiscount === true || Number(variant.discount) > 0,
+      sku: variant.sku || "",
+      isActive: variant.isActive !== false,
+      items: Array.isArray(variant.items) ? variant.items : []
+    })),
+    items: Array.isArray(deal.items) ? deal.items : primary?.items || [],
+    addons: Array.isArray(deal.addons) ? deal.addons : [],
+    availableAddons: Array.isArray(deal.addons) ? deal.addons : [],
+    tags: tagKeys,
+    displayTags,
+    isPopular: tagKeys.includes("popular"),
+    isFeatured: deal.isFeatured === true || tagKeys.includes("featured"),
+    isRecommended: deal.isRecommended === true || tagKeys.includes("recommended"),
+    isNew: tagKeys.includes("new"),
+    isBestseller: tagKeys.includes("bestseller") || tagKeys.includes("best_seller"),
+    availabilityStatus: deal.availabilityStatus || "available",
+    availableDays: Array.isArray(deal.availableDays) ? deal.availableDays : [],
+    availableFrom: deal.availableFrom || "",
+    availableTo: deal.availableTo || "",
+    preparationTime: Number(deal.preparationTime) || 0,
+    prepTime: deal.preparationTime ? `${deal.preparationTime} mins` : "",
+    calories: Number(deal.calories) || undefined,
+    allergens: Array.isArray(deal.allergens) ? deal.allergens : [],
+    stockQuantity: Number(deal.stockQuantity) || 0,
+    maxPerOrder: Number(deal.maxPerOrder) || 0,
+    notes: deal.notes || "",
+    termsAndConditions: deal.termsAndConditions || "",
+    inStock: deal.isActive !== false && String(deal.availabilityStatus || "").toLowerCase() !== "unavailable",
+    isActive: deal.isActive !== false,
+    isDeal: true,
+    rating: 4.8,
+    reviewsCount: 0
+  };
 }
 
 function createRestaurantDeal(domain, payload) {
@@ -399,6 +611,7 @@ export {
   getPublicDealBranchName,
   getPublicRestaurantDeals,
   getRestaurantDeals,
+  mapDealToStorefrontProduct,
   restaurantDealApiMessage,
   restaurantDealTagKey,
   restaurantDealTagLabel,

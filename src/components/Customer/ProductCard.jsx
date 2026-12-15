@@ -24,6 +24,14 @@ function discountPercentOf(product) {
 }
 
 function statusBadge(product) {
+  if (product.isDeal) {
+    return {
+      key: "deal",
+      label: "Deal",
+      className: "bg-[#E51B23] text-white",
+      icon: <Sparkles className="h-3 w-3" />
+    };
+  }
   if (product.isBestseller) {
     return {
       key: "bestseller",
@@ -82,7 +90,12 @@ const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavori
   const addons = (product.availableAddons || product.addons || []).filter(
     (a) => a.isActive !== false
   );
+  const extras = (product.availableExtras || product.extras || []).filter(
+    (e) => e.isActive !== false
+  );
   const hasVariants = variants.length > 0;
+  const opensCustomize =
+    hasVariants || product.isDeal === true || addons.length > 0 || extras.length > 0;
   const allergens = (product.allergens || [])
     .map((item) => String(item || "").trim())
     .filter(Boolean);
@@ -94,7 +107,7 @@ const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavori
 
   const handleAction = (e) => {
     e.stopPropagation();
-    if (hasVariants) {
+    if (opensCustomize) {
       onSelect(product);
       return;
     }
@@ -211,7 +224,13 @@ const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavori
           {addons.length > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-[#F4F1EC] px-2 py-0.5 text-[10px] font-bold text-[#5C564E]">
               <Plus className="h-3 w-3" />
-              {addons.length} extra{addons.length === 1 ? "" : "s"}
+              {addons.length} add-on{addons.length === 1 ? "" : "s"}
+            </span>
+          ) : null}
+          {extras.length > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF4ED] px-2 py-0.5 text-[10px] font-bold text-[#C94312]">
+              <Sparkles className="h-3 w-3" />
+              {extras.length} upsell{extras.length === 1 ? "" : "s"}
             </span>
           ) : null}
           {allergens.length > 0 ? (
@@ -236,6 +255,8 @@ const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavori
             </div>
             {hasVariants ? (
               <p className="mt-0.5 text-[10px] font-medium text-[#777777]">From base size</p>
+            ) : product.isDeal ? (
+              <p className="mt-0.5 text-[10px] font-medium text-[#777777]">Combo deal</p>
             ) : null}
           </div>
 
@@ -243,10 +264,10 @@ const ProductCard = ({ product, onSelect, onQuickAdd, isFavorite, onToggleFavori
             type="button"
             onClick={handleAction}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#E51B23] px-3 py-2 text-[11px] font-bold text-white shadow-glow-red transition-all duration-200 hover:bg-[#B90F16] active:scale-95 sm:text-xs"
-            title={hasVariants ? `Customize ${product.name}` : `Add ${product.name}`}
-            aria-label={hasVariants ? `Customize ${product.name}` : `Add ${product.name}`}
+            title={opensCustomize ? `Customize ${product.name}` : `Add ${product.name}`}
+            aria-label={opensCustomize ? `Customize ${product.name}` : `Add ${product.name}`}
           >
-            {hasVariants ? (
+            {opensCustomize ? (
               <>
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 <span>Customize</span>

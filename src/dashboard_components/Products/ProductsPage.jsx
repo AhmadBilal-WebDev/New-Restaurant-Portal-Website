@@ -71,6 +71,21 @@ const SURFACE =
 const INPUT =
   "mt-1.5 w-full rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0F1217)] px-3.5 py-2.5 text-sm text-[var(--admin-text,#fff)] placeholder:text-[var(--admin-faint,#737373)] focus:border-[var(--color-admin-accent,#FF5A1F)] focus:outline-none focus:ring-[3px] focus:ring-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_15%,transparent)] transition-all";
 
+const DISCOUNT_TYPES = [
+  { value: "promo", label: "Promo" },
+  { value: "seasonal", label: "Seasonal" },
+  { value: "flash", label: "Flash" }
+];
+
+function normalizeDiscountType(value) {
+  const raw = String(value || "")
+    .trim()
+    .toLowerCase();
+  if (!raw) return "promo";
+  if (DISCOUNT_TYPES.some((item) => item.value === raw)) return raw;
+  return raw;
+}
+
 const emptyForm = {
   name: "",
   slug: "",
@@ -79,15 +94,13 @@ const emptyForm = {
   description: "",
   category: "",
   image: "",
-  price: "",
-  discount: "0",
   stockQuantity: "100",
   calories: "520",
   preparationTime: "15",
   recipe: "",
   notes: "",
   allergens: "",
-  availableFrom: "10:00",
+  availableFrom: "11:00",
   availableTo: "23:00",
   availableDays: [...ALL_DAYS],
   availabilityStatus: "available",
@@ -97,22 +110,50 @@ const emptyForm = {
   isRecommended: false,
   showAllBranches: false,
   branchName: "",
-  variantName: "Regular",
-  variantSize: "Regular",
-  variantPortion: "1 person",
-  variantPrice: "",
-  variantDiscount: "0",
-  variantSku: "",
-  variantIsActive: true,
-  addonName: "",
-  addonPrice: "",
-  addonMaxQuantity: "",
-  addonIsRequired: false,
-  addonIsActive: true,
+  price: "",
+  discount: "0",
+  discountType: "promo",
   ingredientName: "",
   ingredientQty: "1",
-  ingredientUnit: "piece"
+  ingredientUnit: "pc"
 };
+
+const emptyVariant = () => ({
+  name: "Regular",
+  size: "Regular",
+  portion: "1 person",
+  image: "",
+  price: "",
+  discount: "0",
+  discountType: "promo",
+  calories: "520",
+  preparationTime: "15",
+  sku: "",
+  isActive: true
+});
+
+const emptyAddonRow = () => ({
+  name: "",
+  price: "",
+  image: "",
+  unit: "pc",
+  unitQuantity: "1",
+  maxQuantity: "",
+  isRequired: false,
+  isActive: true
+});
+
+const emptyExtra = () => ({
+  name: "",
+  price: "",
+  image: "",
+  description: "",
+  unit: "pc",
+  unitQuantity: "1",
+  maxQuantity: "",
+  isRequired: false,
+  isActive: true
+});
 
 function slugifyProduct(value) {
   return String(value || "")
@@ -289,16 +330,147 @@ function CreatorAvatar({ profile, size = "md" }) {
   );
 }
 
-function ProductCreatorCard({ product, onOpen, compact = false }) {
+function ProductCreatorCard({
+  product,
+  onOpen,
+  compact = false,
+  detailed = false,
+  isLight = false
+}) {
   const profile = product?.createdByProfile || {};
   const badge = creatorTypeBadge(product);
   const typeLabel =
     profile.accountType ||
     product?.createdByType ||
     profile.staffType ||
+    profile.roleName ||
     badge.label ||
     "User";
-  const name = profile.name || product?.createdByName || "Unknown";
+  const name =
+    profile.name ||
+    [profile.firstName, profile.lastName].filter(Boolean).join(" ") ||
+    product?.createdByName ||
+    "Unknown";
+  const phone =
+    profile.phone ||
+    (profile.countryCode && profile.contactNumber
+      ? `${profile.countryCode} ${profile.contactNumber}`
+      : profile.contactNumber) ||
+    "";
+  const email = profile.email || "";
+  const role = profile.roleName || product?.createdByRole || typeLabel;
+  const address =
+    profile.fullAddress ||
+    [profile.address, profile.city, profile.district, profile.province, profile.country]
+      .filter(Boolean)
+      .join(", ");
+
+  if (detailed) {
+    const rows = [
+      { label: "Full name", value: name },
+      { label: "Role", value: role },
+      { label: "Account type", value: profile.accountType || product?.createdByType || "" },
+      { label: "Staff type", value: profile.staffType || product?.createdByStaffType || "" },
+      { label: "Email", value: email },
+      { label: "Contact", value: phone },
+      { label: "Gender", value: profile.gender || "" },
+      { label: "CNIC", value: profile.cnic || "" },
+      {
+        label: "Date of birth",
+        value: profile.dateOfBirth
+          ? formatProductDateTime(profile.dateOfBirth).date
+          : ""
+      },
+      { label: "City", value: profile.city || "" },
+      { label: "Address", value: address },
+      {
+        label: "Status",
+        value:
+          profile.isActive === false
+            ? "Inactive"
+            : profile.isActive === true
+              ? "Active"
+              : ""
+      }
+    ].filter((row) => row.value);
+
+    const cardBorder = isLight ? "border-slate-200" : "border-[#292D35]";
+    const cardBg = isLight ? "bg-white" : "bg-[#0D0F12]";
+    const nameClass = isLight ? "text-slate-900" : "text-white";
+    const mutedClass = isLight ? "text-slate-500" : "text-neutral-400";
+    const valueClass = isLight ? "text-slate-700" : "text-neutral-300";
+    const faintClass = isLight ? "text-slate-400" : "text-neutral-500";
+    const rowBorder = isLight ? "border-slate-100" : "border-[#292D35]";
+
+    return (
+      <div className={`overflow-hidden rounded-2xl border ${cardBorder} ${cardBg}`}>
+        <div
+          className={`flex flex-col gap-4 border-b p-4 sm:flex-row sm:items-center sm:p-5 ${rowBorder}`}
+        >
+          <CreatorAvatar profile={{ ...profile, name }} size="lg" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className={`truncate text-base font-black sm:text-lg ${nameClass}`}>{name}</p>
+              <span
+                className={`rounded-md border px-2 py-0.5 text-[10px] font-black capitalize ${badge.className}`}
+              >
+                {typeLabel}
+              </span>
+            </div>
+            {role && role !== typeLabel ? (
+              <p className={`text-xs font-semibold ${mutedClass}`}>{role}</p>
+            ) : null}
+            <div className={`flex flex-col gap-1 text-xs sm:flex-row sm:flex-wrap sm:gap-x-4 ${mutedClass}`}>
+              {email ? (
+                <a
+                  href={`mailto:${email}`}
+                  className="truncate font-medium text-[#FF5A1F] hover:underline"
+                >
+                  {email}
+                </a>
+              ) : null}
+              {phone ? (
+                <a
+                  href={`tel:${String(phone).replace(/\s+/g, "")}`}
+                  className={`font-medium hover:text-[#FF5A1F] ${mutedClass}`}
+                >
+                  {phone}
+                </a>
+              ) : null}
+            </div>
+          </div>
+          {profile.profilePitcher ? (
+            <div
+              className={`hidden h-20 w-20 shrink-0 overflow-hidden rounded-2xl border sm:block ${cardBorder}`}
+            >
+              <img
+                src={profile.profilePitcher}
+                alt={name}
+                className="h-full w-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+            </div>
+          ) : null}
+        </div>
+        <div className="grid gap-0 sm:grid-cols-2">
+          {rows.map((row) => (
+            <div
+              key={row.label}
+              className={`border-b px-4 py-2.5 last:border-b-0 sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0 ${rowBorder}`}
+            >
+              <p className={`text-[10px] font-bold uppercase tracking-wide ${faintClass}`}>
+                {row.label}
+              </p>
+              <p className={`mt-0.5 break-words text-sm font-semibold ${valueClass}`}>
+                {row.value}
+              </p>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   if (compact) {
     return (
       <button
@@ -337,41 +509,118 @@ function ProductCreatorCard({ product, onOpen, compact = false }) {
               {typeLabel}
             </span>
           </div>
+          {(email || phone) && (
+            <p className="mt-1 truncate text-[10px] text-neutral-400">
+              {[email, phone].filter(Boolean).join(" · ")}
+            </p>
+          )}
         </div>
       </div>
     </button>
   );
 }
 
-function sanitizeVariantRow(v) {
+function variantFromApi(v, productFallback = {}) {
   return {
-    name: String(v.name || "").trim(),
-    size: String(v.size || v.name || "Regular").trim(),
-    portion: String(v.portion || "1 person").trim(),
-    price: Number(v.price) || 0,
-    discount: Math.min(100, Math.max(0, Number(v.discount ?? v.discountPercent) || 0)),
-    sku: String(v.sku || "").trim(),
-    isActive: v.isActive !== false
+    name: String(v?.name || "Regular"),
+    size: String(v?.size || v?.name || "Regular"),
+    portion: String(v?.portion || "1 person"),
+    image: String(v?.image || ""),
+    price: String(v?.price ?? v?.listPrice ?? ""),
+    discount: String(v?.discount ?? v?.discountPercent ?? 0),
+    discountType: normalizeDiscountType(
+      v?.discountType ?? productFallback.discountType ?? "promo"
+    ),
+    calories: String(
+      v?.calories ?? productFallback.calories ?? ""
+    ),
+    preparationTime: String(
+      v?.preparationTime ?? productFallback.preparationTime ?? ""
+    ),
+    sku: String(v?.sku || ""),
+    isActive: v?.isActive !== false
   };
 }
 
-function sanitizeAddonRow(a) {
-  const row = {
+function payloadVariant(variant) {
+  const name = String(variant.name || variant.size || "").trim();
+  const priceRaw = String(variant.price ?? "").trim();
+  const price = Number(priceRaw);
+  if (!name || priceRaw === "" || !Number.isFinite(price) || price < 0) return null;
+  return {
+    name,
+    size: String(variant.size || variant.name || "").trim(),
+    portion: String(variant.portion || "1 person").trim(),
+    image: String(variant.image || "").trim(),
+    price,
+    discount: Math.min(100, Math.max(0, Number(variant.discount) || 0)),
+    discountType: normalizeDiscountType(variant.discountType),
+    calories: Math.max(0, parseInt(variant.calories, 10) || 0),
+    preparationTime: Math.max(0, parseInt(variant.preparationTime, 10) || 0),
+    sku: String(variant.sku || "").trim(),
+    isActive: variant.isActive !== false
+  };
+}
+
+function addonFromApi(a) {
+  return {
+    name: String(a.name || ""),
+    price: a.price === "" || a.price == null ? "" : String(a.price),
+    image: String(a.image || ""),
+    unit: String(a.unit || "pc"),
+    unitQuantity: String(a.unitQuantity ?? 1),
+    isActive: a.isActive !== false,
+    isRequired: a.isRequired === true,
+    maxQuantity: a.maxQuantity ?? ""
+  };
+}
+
+function payloadAddonRow(a) {
+  return {
     name: String(a.name || "").trim(),
     price: Number(a.price) || 0,
+    image: String(a.image || "").trim(),
+    unit: String(a.unit || "pc").trim() || "pc",
+    unitQuantity: Math.max(1, parseInt(a.unitQuantity, 10) || 1),
     isActive: a.isActive !== false,
-    isRequired: a.isRequired === true
+    isRequired: a.isRequired === true,
+    maxQuantity: Math.max(1, parseInt(a.maxQuantity, 10) || 1)
   };
-  const maxQ = parseInt(a.maxQuantity, 10);
-  if (maxQ > 0) row.maxQuantity = maxQ;
-  return row;
+}
+
+function extraFromApi(e) {
+  return {
+    name: String(e?.name || ""),
+    price: e?.price === "" || e?.price == null ? "" : String(e.price),
+    image: String(e?.image || ""),
+    description: String(e?.description || ""),
+    unit: String(e?.unit || "pc"),
+    unitQuantity: String(e?.unitQuantity ?? 1),
+    isActive: e?.isActive !== false,
+    isRequired: e?.isRequired === true,
+    maxQuantity: e?.maxQuantity ?? ""
+  };
+}
+
+function payloadExtraRow(e) {
+  return {
+    name: String(e.name || "").trim(),
+    price: Number(e.price) || 0,
+    image: String(e.image || "").trim(),
+    description: String(e.description || "").trim(),
+    unit: String(e.unit || "pc").trim() || "pc",
+    unitQuantity: Math.max(1, parseInt(e.unitQuantity, 10) || 1),
+    isActive: e.isActive !== false,
+    isRequired: e.isRequired === true,
+    maxQuantity: Math.max(1, parseInt(e.maxQuantity, 10) || 1)
+  };
 }
 
 function sanitizeIngredientRow(ing) {
   return {
     name: String(ing.name || "").trim(),
     quantity: Number(ing.quantity) || 1,
-    unit: String(ing.unit || "piece").trim()
+    unit: String(ing.unit || "pc").trim()
   };
 }
 
@@ -441,7 +690,7 @@ function branchDisplayName(branch, fallback = "—") {
   return fallback;
 }
 
-function MetaChip({ label, value }) {
+function MetaChip({ label, value, isLight = false }) {
   const text =
     value != null && typeof value === "object"
       ? branchDisplayName(value)
@@ -449,24 +698,49 @@ function MetaChip({ label, value }) {
         ? "—"
         : String(value);
   return (
-    <div className="min-w-0 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#0D0F12)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--admin-faint,#737373)]">
+    <div
+      className={`min-w-0 rounded-xl border px-3 py-2 ${
+        isLight ? "border-slate-200 bg-slate-50" : "border-[#292D35] bg-[#0D0F12]"
+      }`}
+    >
+      <p
+        className={`text-[10px] font-bold uppercase tracking-wider ${
+          isLight ? "text-slate-400" : "text-neutral-500"
+        }`}
+      >
         {label}
       </p>
-      <p className="mt-0.5 truncate text-xs font-bold text-[var(--admin-text,#fff)]" title={text}>
+      <p
+        className={`mt-0.5 truncate text-xs font-bold ${
+          isLight ? "text-slate-900" : "text-white"
+        }`}
+        title={text}
+      >
         {text}
       </p>
     </div>
   );
 }
 
-function FieldRow({ label, children }) {
+function FieldRow({ label, children, isLight = false }) {
   return (
-    <div className="flex flex-col gap-0.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4 py-2 border-b border-[var(--admin-border,#292D35)] last:border-0">
-      <span className="shrink-0 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
+    <div
+      className={`flex flex-col gap-0.5 border-b py-2 last:border-0 sm:flex-row sm:items-start sm:justify-between sm:gap-4 ${
+        isLight ? "border-slate-100" : "border-[#292D35]"
+      }`}
+    >
+      <span
+        className={`shrink-0 text-[11px] font-bold uppercase tracking-wide ${
+          isLight ? "text-slate-400" : "text-neutral-500"
+        }`}
+      >
         {label}
       </span>
-      <div className="min-w-0 text-sm text-[var(--admin-muted,#D4D4D4)] sm:text-right break-words">
+      <div
+        className={`min-w-0 break-words text-sm sm:text-right ${
+          isLight ? "text-slate-700" : "text-neutral-300"
+        }`}
+      >
         {children}
       </div>
     </div>
@@ -507,17 +781,50 @@ const ProductsPage = () => {
   const branchName = activeLiveBranch?.name || "";
   const activeBranchId = activeLiveBranch?.id || primaryBranchId || "";
 
+  const isMongoObjectId = (value) =>
+    typeof value === "string" && /^[a-fA-F0-9]{24}$/.test(value.trim());
+
+  /** Resolve a branch name/code/id to a Mongo ObjectId — never return a display name. */
   const resolveBranchId = (value) => {
-    if (!value) return void 0;
-    const byId = liveBranches.find((b) => b.id === value);
-    if (byId) return byId.id;
+    if (value === void 0 || value === null || value === "") return void 0;
+    const raw = String(value).trim();
+    if (!raw) return void 0;
+
+    if (isMongoObjectId(raw)) {
+      const byId = liveBranches.find((b) => b.id === raw);
+      return byId?.id || raw;
+    }
+
+    const needle = raw.toLowerCase();
     const byName = liveBranches.find(
       (b) =>
-        b.name?.toLowerCase() === String(value).toLowerCase() ||
-        b.shortName?.toLowerCase() === String(value).toLowerCase() ||
-        b.branchCode?.toLowerCase() === String(value).toLowerCase()
+        b.name?.toLowerCase() === needle ||
+        b.shortName?.toLowerCase() === needle ||
+        b.branchCode?.toLowerCase() === needle ||
+        b.slug?.toLowerCase() === needle
     );
-    return byName?.id || value;
+    if (byName?.id && isMongoObjectId(byName.id)) return byName.id;
+    return void 0;
+  };
+
+  const resolveBranchContext = (nameOrId, fallbackId) => {
+    const fromValue = resolveBranchId(nameOrId);
+    const fromFallback = resolveBranchId(fallbackId);
+    const id = fromValue || fromFallback || resolveBranchId(activeBranchId) || void 0;
+    const branch =
+      (id && liveBranches.find((b) => b.id === id)) ||
+      liveBranches.find(
+        (b) =>
+          b.name === nameOrId ||
+          b.id === nameOrId ||
+          b.shortName === nameOrId ||
+          b.branchCode === nameOrId
+      ) ||
+      null;
+    return {
+      branchId: id,
+      branchName: branch?.name || (typeof nameOrId === "string" && !isMongoObjectId(nameOrId) ? String(nameOrId).trim() : "") || branchName || ""
+    };
   };
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -545,8 +852,10 @@ const ProductsPage = () => {
   const lastCatalogQueryRef = useRef("");
   const editorTopRef = useRef(null);
   const [formData, setFormData] = useState(emptyForm);
+  const [useVariants, setUseVariants] = useState(false);
   const [variants, setVariants] = useState([]);
   const [addons, setAddons] = useState([]);
+  const [extras, setExtras] = useState([]);
   const [ingredients, setIngredients] = useState([]);
 
   const scrollEditorTop = () => {
@@ -828,26 +1137,53 @@ const ProductsPage = () => {
       (Array.isArray(p.branchAvailability) ? p.branchAvailability[0] : "") ||
       (p.branches?.[0]?.name || "");
     const tags = Array.isArray(p.tags) ? [...p.tags] : [];
-    const list = productListPrice(p);
+    const apiVariants = (p.variants || []).map((variant) =>
+      variantFromApi(variant, {
+        calories: p.calories,
+        preparationTime: p.preparationTime,
+        discountType: p.discountType
+      })
+    );
+    const hasVariants = apiVariants.length > 0;
+    // Simple mode edits list price (not discounted sell price)
+    const simpleListPrice =
+      Number(p.listPrice) > 0
+        ? Number(p.listPrice)
+        : Number(p.sellingPrice) > 0
+          ? Number(p.sellingPrice)
+          : Number(p.price) || 0;
+    const discountVal = p.discountPercent ?? p.discount ?? 0;
+    const discountTypeVal = normalizeDiscountType(
+      hasVariants
+        ? apiVariants[0]?.discountType || p.discountType || "promo"
+        : p.discountType || "promo"
+    );
+    const primaryCalories =
+      apiVariants[0]?.calories || p.calories || "520";
+    const primaryPrep =
+      apiVariants[0]?.preparationTime || p.preparationTime || "15";
     return {
+      useVariants: hasVariants,
       formData: {
         ...emptyForm,
         name: p.name || "",
         slug: p.slug || slugifyProduct(p.name),
         sku: p.sku || "",
+        price: hasVariants ? "" : String(simpleListPrice || ""),
+        discount: hasVariants ? "0" : String(discountVal),
+        discountType: discountTypeVal,
         sort: String(p.displayOrder ?? p.sort ?? 1),
         description: p.description || "",
         category: p.categoryId || p.category || "",
         image: p.image || "",
-        price: String(list || ""),
-        discount: String(p.discountPercent ?? p.discount ?? 0),
-        stockQuantity: String(p.stockQuantity ?? 100),
-        calories: String(p.calories ?? 520),
-        preparationTime: String(p.preparationTime ?? 15),
+        calories: String(hasVariants ? primaryCalories : p.calories ?? 520),
+        preparationTime: String(
+          hasVariants ? primaryPrep : p.preparationTime ?? 15
+        ),
         recipe: p.recipe || "",
         notes: p.notes || "",
         allergens: (p.allergens || []).join(", "),
-        availableFrom: p.availableFrom || "10:00",
+        availableFrom: p.availableFrom || "11:00",
         availableTo: p.availableTo || "23:00",
         availableDays: p.availableDays?.length ? [...p.availableDays] : [...ALL_DAYS],
         availabilityStatus: p.availabilityStatus || "available",
@@ -866,94 +1202,103 @@ const ProductsPage = () => {
         branchName:
           productBranch ||
           p.branches?.[0]?.name ||
+          (isMongoObjectId(p.branchId)
+            ? liveBranches.find((b) => b.id === p.branchId)?.name
+            : "") ||
           branchName ||
           liveBranches[0]?.name ||
           ""
       },
-      variants: (p.variants || []).map(sanitizeVariantRow),
-      addons: (p.addons || []).map(sanitizeAddonRow),
-      ingredients: (p.ingredients || []).map(sanitizeIngredientRow)
+      variants: hasVariants ? apiVariants : [],
+      addons: (p.addons || []).map(addonFromApi),
+      extras: (p.extras || []).map(extraFromApi),
+      ingredients: []
     };
   };
 
+  /**
+   * POST /api/restaurant/catalog/products
+   * PUT  /api/restaurant/catalog/products/:id
+   * Same body for create + update — two modes:
+   *  A) Simple: top-level price/discount/discountType/calories/preparationTime + variants: []
+   *  B) Variants: variants[] with price/discount/discountType/calories/preparationTime
+   * Addons include image; extras unchanged.
+   */
   const buildPayload = (override = {}) => {
     const fd = override.formData || formData;
+    const pricingVariants = override.useVariants ?? useVariants;
     const variantList = override.variants ?? variants;
     const addonList = override.addons ?? addons;
-    const ingredientList = override.ingredients ?? ingredients;
+    const extraList = override.extras ?? extras;
     const allBranches = fd.showAllBranches === true;
     // API still expects a context branch even when showAllBranches is true
     const selectedBranchName = String(fd.branchName || "").trim();
-    const selectedBranch = liveBranches.find(
-      (branch) =>
-        branch.name === selectedBranchName ||
-        branch.id === selectedBranchName ||
-        branch.shortName === selectedBranchName ||
-        branch.branchCode === selectedBranchName
-    );
-    const resolvedBranchId =
-      selectedBranch?.id ||
-      resolveBranchId(selectedBranchName) ||
+    const productBranchId =
       override.branchId ||
-      activeBranchId ||
-      undefined;
-    const price = parseFloat(fd.price) || 0;
-    const discount = Math.min(100, Math.max(0, parseFloat(fd.discount) || 0));
+      editingProduct?.branchId ||
+      editingProduct?.branches?.[0]?.id ||
+      "";
+    const { branchId: resolvedBranchId, branchName: resolvedBranchName } =
+      resolveBranchContext(selectedBranchName, productBranchId);
     const displayOrder = Math.max(1, parseInt(fd.sort, 10) || 1);
     const tags = Array.from(new Set(fd.tags || []));
     const slug = fd.slug.trim() || slugifyProduct(fd.name) || fd.name.trim();
-    const payloadVariants =
-      variantList.length > 0
-        ? variantList.map(sanitizeVariantRow)
-        : [
-            sanitizeVariantRow({
-              name: "Regular",
-              size: "Regular",
-              portion: "1 person",
-              price,
-              discount,
-              sku: `${fd.sku || "SKU"}-R`,
-              isActive: true
-            })
-          ];
-    return {
+    const payloadVariants = (variantList || [])
+      .map(payloadVariant)
+      .filter(Boolean);
+    const payloadAddons = addonList
+      .map(payloadAddonRow)
+      .filter((addon) => Boolean(addon.name));
+    const payloadExtras = extraList
+      .map(payloadExtraRow)
+      .filter((extra) => Boolean(extra.name));
+    const shared = {
       frontendDomainUrl: getFrontendDomainUrl(),
       showAllBranches: allBranches,
       branchId: resolvedBranchId,
-      branchName:
-        selectedBranchName ||
-        selectedBranch?.name ||
-        liveBranches.find((b) => b.id === resolvedBranchId)?.name ||
-        "",
+      branchName: resolvedBranchName || selectedBranchName,
       name: fd.name.trim(),
       slug,
       sku: fd.sku.trim(),
       categoryId: fd.category,
       description: fd.description.trim(),
       image: fd.image.trim(),
-      price,
-      discount,
+      tags,
+      addons: payloadAddons,
+      extras: payloadExtras,
       availabilityStatus: fd.availabilityStatus || "available",
-      availableDays: fd.availableDays,
-      availableFrom: fd.availableFrom || "10:00",
+      availableDays: Array.isArray(fd.availableDays) ? [...fd.availableDays] : [],
+      availableFrom: fd.availableFrom || "11:00",
       availableTo: fd.availableTo || "23:00",
-      stockQuantity: parseInt(fd.stockQuantity, 10) || 0,
-      calories: parseInt(fd.calories, 10) || 0,
-      preparationTime: parseInt(fd.preparationTime, 10) || 15,
       recipe: fd.recipe.trim(),
-      notes: fd.notes.trim(),
-      allergens: fd.allergens
+      allergens: String(fd.allergens || "")
         .split(",")
         .map((item) => item.trim())
         .filter(Boolean),
+      notes: fd.notes.trim(),
       isFeatured: fd.isFeatured === true || tags.includes("featured"),
       isRecommended: fd.isRecommended === true || tags.includes("recommended"),
-      isActive: fd.isActive !== false,
       displayOrder,
-      tags,
-      variants: payloadVariants,
-      addons: addonList.map(sanitizeAddonRow),
-      ingredients: ingredientList.map(sanitizeIngredientRow)
+      isActive: fd.isActive !== false
+    };
+
+    // Mode B — size variants (PUT/POST): no top-level price/discount/calories/prep
+    if (pricingVariants) {
+      return {
+        ...shared,
+        variants: payloadVariants
+      };
+    }
+
+    // Mode A — simple product: top-level pricing + empty variants array
+    return {
+      ...shared,
+      price: Number(fd.price) || 0,
+      discount: Math.min(100, Math.max(0, Number(fd.discount) || 0)),
+      discountType: normalizeDiscountType(fd.discountType),
+      calories: Math.max(0, parseInt(fd.calories, 10) || 0),
+      preparationTime: Math.max(0, parseInt(fd.preparationTime, 10) || 0),
+      variants: []
     };
   };
 
@@ -968,12 +1313,12 @@ const ProductsPage = () => {
       category: categories[0]?.id || "",
       showAllBranches: isAllBranches,
       // Context branch is always required by API (even with showAllBranches: true)
-      branchName: branchName || liveBranches[0]?.name || "",
-      variantPrice: "",
-      variantDiscount: "0"
+      branchName: branchName || liveBranches[0]?.name || ""
     });
+    setUseVariants(false);
     setVariants([]);
     setAddons([]);
+    setExtras([]);
     setIngredients([]);
     setEditingProduct(null);
     setSlugTouched(false);
@@ -984,8 +1329,10 @@ const ProductsPage = () => {
   const handleOpenEdit = (p) => {
     const snap = snapshotFromProduct(p);
     setFormData(snap.formData);
+    setUseVariants(snap.useVariants);
     setVariants(snap.variants);
     setAddons(snap.addons);
+    setExtras(snap.extras);
     setIngredients(snap.ingredients);
     setSlugTouched(Boolean(p.slug));
     setEditingProduct(p);
@@ -1032,12 +1379,34 @@ const ProductsPage = () => {
       addToast("Validation Error", "Name, SKU, category, description, and image are required.", "error");
       return;
     }
-    if (String(formData.price).trim() === "") {
-      addToast("Validation Error", "List price is required.", "error");
+    if (useVariants) {
+      const payloadVariantsCheck = variants.map(payloadVariant).filter(Boolean);
+      if (payloadVariantsCheck.length === 0) {
+        addToast(
+          "Validation Error",
+          "Add at least one size variant with a name and price.",
+          "error"
+        );
+        return;
+      }
+    } else if (!String(formData.price || "").trim() || Number(formData.price) < 0) {
+      addToast("Validation Error", "List price is required for simple pricing.", "error");
       return;
     }
     if (!String(formData.branchName || "").trim()) {
       addToast("Branch Required", "Select a branch context for this product.", "error");
+      return;
+    }
+    const branchCheck = resolveBranchContext(
+      formData.branchName,
+      editingProduct?.branchId || editingProduct?.branches?.[0]?.id
+    );
+    if (!branchCheck.branchId) {
+      addToast(
+        "Branch Required",
+        "Could not resolve a valid branch id for the selected branch. Re-select the branch and try again.",
+        "error"
+      );
       return;
     }
     if (formData.availableDays.length === 0) {
@@ -1058,7 +1427,9 @@ const ProductsPage = () => {
       return;
     }
     setSaving(true);
-    const payload = buildPayload();
+    const payload = buildPayload({
+      branchId: branchCheck.branchId
+    });
     const result = editingProduct
       ? await updateCatalogProduct(editingProduct.id, payload)
       : await createProduct(payload);
@@ -1112,10 +1483,28 @@ const ProductsPage = () => {
     setTogglingProductId(product.id);
     const snap = snapshotFromProduct(product);
     const nextActive = !isProductActive(product);
+    const branchCtx = resolveBranchContext(
+      snap.formData.branchName || product.branchName,
+      product.branches?.[0]?.id || product.branchId
+    );
+    if (!branchCtx.branchId) {
+      setTogglingProductId("");
+      addToast(
+        "Update Failed",
+        "Could not resolve a valid branch id for this product.",
+        "error"
+      );
+      return false;
+    }
     const payload = buildPayload({
       ...snap,
-      formData: { ...snap.formData, isActive: nextActive },
-      branchId: product.branchId
+      useVariants: snap.useVariants,
+      formData: {
+        ...snap.formData,
+        isActive: nextActive,
+        branchName: branchCtx.branchName || snap.formData.branchName
+      },
+      branchId: branchCtx.branchId
     });
     const result = await updateCatalogProduct(product.id, payload);
     setTogglingProductId("");
@@ -1177,64 +1566,53 @@ const ProductsPage = () => {
     );
   };
 
-  const addVariant = () => {
-    if (!formData.variantName.trim()) return;
-    const price =
-      parseFloat(formData.variantPrice) ||
-      parseFloat(formData.price) ||
-      0;
-    const discount = Math.min(
-      100,
-      Math.max(0, parseFloat(formData.variantDiscount) || parseFloat(formData.discount) || 0)
-    );
-    setVariants((prev) => [
-      ...prev,
-      sanitizeVariantRow({
-        name: formData.variantName.trim(),
-        size: formData.variantSize.trim() || formData.variantName.trim(),
-        portion: formData.variantPortion.trim() || "1 person",
-        price,
-        discount,
-        sku: formData.variantSku.trim() || `${formData.sku || "SKU"}-${prev.length + 1}`,
-        isActive: formData.variantIsActive !== false
-      })
-    ]);
-    setFormData((prev) => ({
-      ...prev,
-      variantName: "",
-      variantSize: "Regular",
-      variantPortion: "1 person",
-      variantPrice: "",
-      variantDiscount: prev.discount || "0",
-      variantSku: "",
-      variantIsActive: true
-    }));
-  };
-
-  const addAddon = () => {
-    if (!formData.addonName.trim()) return;
-    setAddons((prev) => [
-      ...prev,
-      sanitizeAddonRow({
-        name: formData.addonName.trim(),
-        price: parseFloat(formData.addonPrice) || 0,
-        maxQuantity: formData.addonMaxQuantity,
-        isRequired: formData.addonIsRequired === true,
-        isActive: formData.addonIsActive !== false
-      })
-    ]);
-    setFormData((prev) => ({
-      ...prev,
-      addonName: "",
-      addonPrice: "",
-      addonMaxQuantity: "",
-      addonIsRequired: false,
-      addonIsActive: true
-    }));
+  const setPricingMode = (withVariants) => {
+    if (withVariants === useVariants) return;
+    if (withVariants) {
+      setUseVariants(true);
+      setVariants((prev) => {
+        if (prev.length) return prev;
+        const seeded = emptyVariant();
+        seeded.price = String(formData.price || "");
+        seeded.discount = String(formData.discount ?? "0");
+        seeded.discountType = normalizeDiscountType(formData.discountType);
+        seeded.calories = String(formData.calories || "520");
+        seeded.preparationTime = String(formData.preparationTime || "15");
+        return [seeded];
+      });
+      return;
+    }
+    setFormData((current) => {
+      const first = variants[0];
+      return {
+        ...current,
+        price: current.price !== "" ? current.price : String(first?.price ?? ""),
+        discount:
+          current.discount !== "0" && current.discount !== ""
+            ? current.discount
+            : String(first?.discount ?? "0"),
+        discountType: normalizeDiscountType(
+          first?.discountType || current.discountType || "promo"
+        ),
+        calories:
+          current.calories !== ""
+            ? current.calories
+            : String(first?.calories ?? current.calories ?? "520"),
+        preparationTime:
+          current.preparationTime !== ""
+            ? current.preparationTime
+            : String(first?.preparationTime ?? current.preparationTime ?? "15")
+      };
+    });
+    setUseVariants(false);
   };
 
   const updateAddonAt = (index, key, value) => {
     setAddons((prev) => prev.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
+  };
+
+  const updateExtraAt = (index, key, value) => {
+    setExtras((prev) => prev.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
   };
 
   const updateIngredientAt = (index, key, value) => {
@@ -1260,8 +1638,13 @@ const ProductsPage = () => {
   };
 
   const previewCategory = categories.find((c) => c.id === formData.category)?.name || "Select category";
-  const previewListPrice = parseFloat(formData.price) || 0;
-  const previewDiscountPct = Math.min(100, Math.max(0, parseFloat(formData.discount) || 0));
+  const previewVariant = variants[0] || emptyVariant();
+  const previewListPrice = useVariants
+    ? Number(previewVariant.price) || 0
+    : Number(formData.price) || 0;
+  const previewDiscountPct = useVariants
+    ? Math.min(100, Math.max(0, Number(previewVariant.discount) || 0))
+    : Math.min(100, Math.max(0, Number(formData.discount) || 0));
   const previewFinalPrice = computeFinalPrice(previewListPrice, previewDiscountPct);
   const previewBranchLabel = formData.showAllBranches
     ? "All branches"
@@ -1276,215 +1659,417 @@ const ProductsPage = () => {
     const pct = discountPct(product);
     const createdMeta = formatProductDateTime(product.createdAt);
     const updatedMeta = formatProductDateTime(product.updatedAt);
+    const variantsList = Array.isArray(product.variants) ? product.variants : [];
+    const addonsList = Array.isArray(product.addons) ? product.addons : [];
+    const extrasList = Array.isArray(product.extras) ? product.extras : [];
+    const branchNames = productBranchNames(product);
+    const tagsList = Array.isArray(product.tags) ? product.tags.filter(Boolean) : [];
+    const daysList = Array.isArray(product.availableDays) ? product.availableDays : [];
+    const allergensList = Array.isArray(product.allergens)
+      ? product.allergens.filter(Boolean)
+      : [];
+    const active = isProductActive(product);
+    const hasCreator =
+      Boolean(product.createdByProfile) ||
+      Boolean(product.createdByName) ||
+      Boolean(product.createdBy);
+    const hasNotesBlock =
+      allergensList.length > 0 || Boolean(product.recipe) || Boolean(product.notes);
+
+    const surfaceClass = isLight
+      ? "rounded-2xl border border-slate-200 bg-white"
+      : "rounded-2xl border border-[#292D35] bg-[#14171C]";
+    const thumbBg = isLight ? "bg-slate-100" : "bg-[#0D0F12]";
+    const titleClass = isLight ? "text-slate-900" : "text-white";
+    const mutedClass = isLight ? "text-slate-500" : "text-neutral-400";
+    const bodyClass = isLight ? "text-slate-700" : "text-neutral-300";
+    const faintClass = isLight ? "text-slate-400" : "text-neutral-500";
+    const priceBoxText = isLight ? "text-slate-900" : "text-white";
+    const statusInactive = isLight
+      ? "border-slate-200 bg-slate-100 text-slate-500"
+      : "border-neutral-500/30 bg-neutral-500/10 text-neutral-400";
+    const statusAvail = isLight
+      ? "border-slate-200 bg-slate-50 text-slate-600"
+      : "border-[#292D35] text-neutral-400";
+    const simpleBadge = isLight
+      ? "border-sky-200 bg-sky-50 text-sky-700"
+      : "border-sky-500/25 bg-sky-500/10 text-sky-300";
+
     return (
-      <div className="space-y-4">
-        <div className="grid sm:grid-cols-2 gap-x-6">
-          <FieldRow label="Product ID">{product.id || "—"}</FieldRow>
-          <FieldRow label="Merchant ID">{product.merchantId || "—"}</FieldRow>
-          <FieldRow label="SKU">{product.sku || "—"}</FieldRow>
-          <FieldRow label="Slug">/{product.slug || "—"}</FieldRow>
-          <FieldRow label="Display order">{product.displayOrder ?? product.sort ?? "—"}</FieldRow>
-          <FieldRow label="Category">{categoryObj?.name || product.categoryName || product.category || "—"}</FieldRow>
-          <FieldRow label="Branch">{productBranchLabel(product)}</FieldRow>
-          <FieldRow label="All Branches">{product.showAllBranches ? "Yes" : "No"}</FieldRow>
-          <FieldRow label="Active">{isProductActive(product) ? "Yes" : "No"}</FieldRow>
-          <FieldRow label="Featured">{product.isFeatured ? "Yes" : "No"}</FieldRow>
-          <FieldRow label="Recommended">{product.isRecommended ? "Yes" : "No"}</FieldRow>
-          <FieldRow label="Availability">{product.availabilityStatus || "—"}</FieldRow>
-          <FieldRow label="In stock">{product.inStock === false ? "No" : "Yes"}</FieldRow>
-          <FieldRow label="Created">{createdMeta.full}</FieldRow>
-          <FieldRow label="Updated">{updatedMeta.full}</FieldRow>
-        </div>
+      <div className="space-y-6">
+        {product.image ? (
+          <div className={`overflow-hidden rounded-2xl border ${isLight ? "border-slate-200" : "border-[#292D35]"} ${thumbBg}`}>
+            <div className="aspect-[16/9] w-full sm:aspect-[2/1]">
+              <img
+                src={product.image}
+                alt={product.name}
+                className="h-full w-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+            </div>
+          </div>
+        ) : (
+          <div
+            className={`flex aspect-[16/9] w-full items-center justify-center rounded-2xl border border-dashed sm:aspect-[2/1] ${
+              isLight
+                ? "border-slate-200 bg-slate-50 text-slate-300"
+                : "border-[#292D35] bg-[#0D0F12] text-neutral-600"
+            }`}
+          >
+            <ImageIcon className="h-8 w-8 opacity-40" />
+          </div>
+        )}
 
-        <div>
-          <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-            Description
-          </p>
-          <p className="text-sm text-[var(--admin-muted,#D4D4D4)]">
-            {product.description || "—"}
-          </p>
-        </div>
+        <section className="space-y-3">
+          <SectionHeader kicker="Overview" title="Product summary" isLight={isLight} />
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-black uppercase ${
+                    active
+                      ? isLight
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      : statusInactive
+                  }`}
+                >
+                  {active ? "Active" : "Inactive"}
+                </span>
+                <span
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-bold capitalize ${statusAvail}`}
+                >
+                  {product.availabilityStatus || "available"}
+                </span>
+                {variantsList.length > 0 ? (
+                  <span className="rounded-md border border-[#FF5A1F]/25 bg-[#FF5A1F]/10 px-2 py-0.5 text-[10px] font-bold text-[#FF5A1F]">
+                    {variantsList.length} size{variantsList.length === 1 ? "" : "s"}
+                  </span>
+                ) : (
+                  <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${simpleBadge}`}>
+                    Simple price
+                  </span>
+                )}
+              </div>
+              <h3
+                className={`font-['Outfit',sans-serif] text-xl font-black tracking-tight sm:text-2xl ${titleClass}`}
+              >
+                {product.name}
+              </h3>
+              <p className={`text-xs ${mutedClass}`}>
+                {categoryObj?.name || product.categoryName || "Uncategorized"}
+                {product.sku ? ` · SKU ${product.sku}` : ""}
+              </p>
+            </div>
+            <div
+              className={`shrink-0 rounded-2xl border border-[#FF5A1F]/25 bg-[#FF5A1F]/10 px-4 py-3 text-right ${
+                isLight ? "shadow-sm" : ""
+              }`}
+            >
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#FF5A1F]">
+                Customer pays
+              </p>
+              <p className={`mt-0.5 text-xl font-black ${priceBoxText}`}>{formatPrice(final)}</p>
+              {pct > 0 ? (
+                <p className={`mt-0.5 text-[11px] ${mutedClass}`}>
+                  <span className="line-through">{formatPrice(list)}</span>
+                  <span className="ml-1.5 font-bold text-emerald-500">{pct}% OFF</span>
+                </p>
+              ) : null}
+            </div>
+          </div>
+          {product.description ? (
+            <p className={`text-sm leading-relaxed ${bodyClass}`}>{product.description}</p>
+          ) : null}
+        </section>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <MetaChip label="List price" value={formatPrice(list)} />
-          <MetaChip label="Final price" value={formatPrice(final)} />
-          <MetaChip label="Discount %" value={`${pct}%`} />
-          <MetaChip label="Discount amt" value={formatPrice(product.discountAmount || Math.max(0, list - final))} />
-          <MetaChip label="Stock" value={product.stockQuantity ?? 0} />
-          <MetaChip label="Calories" value={product.calories ?? "—"} />
-          <MetaChip label="Prep (min)" value={product.preparationTime ?? "—"} />
-          <MetaChip label="Rating" value={product.rating ?? "—"} />
-          <MetaChip label="Reviews" value={product.reviewsCount ?? 0} />
-          <MetaChip
-            label="Window"
-            value={
-              product.availableFrom || product.availableTo
-                ? `${product.availableFrom || "—"} – ${product.availableTo || "—"}`
-                : "—"
-            }
-          />
-          <MetaChip
-            label="Branches"
-            value={
-              product.showAllBranches
-                ? `All (${productBranchNames(product).length || "—"})`
-                : productBranchNames(product).length || 1
-            }
-          />
-        </div>
+        <section className="space-y-3">
+          <SectionHeader kicker="Pricing" title="Price & nutrition" isLight={isLight} />
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+            <MetaChip label="List price" value={formatPrice(list)} isLight={isLight} />
+            <MetaChip label="Final price" value={formatPrice(final)} isLight={isLight} />
+            <MetaChip label="Discount" value={`${pct}%`} isLight={isLight} />
+            <MetaChip
+              label="Saved"
+              value={formatPrice(product.discountAmount || Math.max(0, list - final))}
+              isLight={isLight}
+            />
+            <MetaChip label="Calories" value={product.calories ?? "—"} isLight={isLight} />
+            <MetaChip
+              label="Prep (min)"
+              value={product.preparationTime ?? "—"}
+              isLight={isLight}
+            />
+            <MetaChip
+              label="Hours"
+              value={
+                product.availableFrom || product.availableTo
+                  ? `${product.availableFrom || "—"}–${product.availableTo || "—"}`
+                  : "—"
+              }
+              isLight={isLight}
+            />
+            <MetaChip
+              label="Menu order"
+              value={product.displayOrder ?? product.sort ?? "—"}
+              isLight={isLight}
+            />
+          </div>
+        </section>
 
-        {productBranchNames(product).length > 0 ? (
-          <div>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Branch list
-            </p>
+        <section className="space-y-3">
+          <SectionHeader kicker="Details" title="Visibility & timeline" isLight={isLight} />
+          <div className={`${surfaceClass} space-y-0 px-3 sm:px-4`}>
+            <FieldRow label="Branch" isLight={isLight}>
+              {productBranchLabel(product) || "—"}
+            </FieldRow>
+            <FieldRow label="All branches" isLight={isLight}>
+              {product.showAllBranches ? "Yes" : "No"}
+            </FieldRow>
+            <FieldRow label="Featured" isLight={isLight}>
+              {product.isFeatured ? "Yes" : "No"}
+            </FieldRow>
+            <FieldRow label="Recommended" isLight={isLight}>
+              {product.isRecommended ? "Yes" : "No"}
+            </FieldRow>
+            <FieldRow label="Created" isLight={isLight}>
+              {createdMeta.full}
+            </FieldRow>
+            <FieldRow label="Updated" isLight={isLight}>
+              {updatedMeta.full}
+            </FieldRow>
+          </div>
+        </section>
+
+        {branchNames.length > 0 ? (
+          <section className="space-y-3">
+            <SectionHeader kicker="Branches" title="Where it appears" isLight={isLight} />
             <div className="flex flex-wrap gap-1.5">
-              {productBranchNames(product).map((name) => (
+              {branchNames.map((name) => (
                 <span
                   key={name}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#FF5A1F]/20 bg-[#FF5A1F]/10 px-2 py-1 text-[10px] font-bold text-[#FF5A1F]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#FF5A1F]/20 bg-[#FF5A1F]/10 px-2.5 py-1 text-[11px] font-bold text-[#FF5A1F]"
                 >
                   <MapPin className="h-3 w-3" />
                   {name}
                 </span>
               ))}
             </div>
-          </div>
+          </section>
         ) : null}
 
-        <div>
-          <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-            Tags
-          </p>
-          <ProductTags product={product} />
-        </div>
-
-        {product.createdByProfile || product.createdByName ? (
-          <div>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Creator
-            </p>
-            <ProductCreatorCard product={product} onOpen={() => setDetailProduct(product)} />
-          </div>
+        {tagsList.length > 0 ? (
+          <section className="space-y-3">
+            <SectionHeader kicker="Tags" title="Labels" isLight={isLight} />
+            <ProductTags product={product} />
+          </section>
         ) : null}
 
-        <div>
-          <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-            Available days
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {(product.availableDays || []).length === 0 ? (
-              <span className="text-xs text-[var(--admin-faint,#737373)]">—</span>
-            ) : (
-              (product.availableDays || []).map((day) => (
+        {daysList.length > 0 ? (
+          <section className="space-y-3">
+            <SectionHeader kicker="Availability" title="Available days" isLight={isLight} />
+            <div className="flex flex-wrap gap-1.5">
+              {daysList.map((day) => (
                 <span
                   key={day}
-                  className="rounded-md bg-[color-mix(in_srgb,var(--color-admin-accent,#FF5A1F)_12%,transparent)] px-2 py-1 text-[10px] font-bold capitalize text-[var(--color-admin-accent,#FF5A1F)]"
+                  className="rounded-lg bg-[#FF5A1F]/10 px-2.5 py-1 text-[11px] font-bold capitalize text-[#FF5A1F]"
                 >
                   {String(day).slice(0, 3)}
                 </span>
-              ))
-            )}
-          </div>
-        </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
-        <div className="grid sm:grid-cols-2 gap-3">
-          <div className={`${SURFACE} p-3`}>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Allergens
-            </p>
-            <p className="text-sm text-[var(--admin-muted,#D4D4D4)]">
-              {(product.allergens || []).join(", ") || "None listed"}
-            </p>
-          </div>
-          <div className={`${SURFACE} p-3`}>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Recipe
-            </p>
-            <p className="text-sm text-[var(--admin-muted,#D4D4D4)]">{product.recipe || "—"}</p>
-          </div>
-          <div className={`${SURFACE} p-3 sm:col-span-2`}>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Notes
-            </p>
-            <p className="text-sm text-[var(--admin-muted,#D4D4D4)]">{product.notes || "—"}</p>
-          </div>
-        </div>
+        <section className="space-y-3">
+          <SectionHeader
+            kicker="Variants"
+            title={
+              variantsList.length > 0
+                ? `${variantsList.length} size${variantsList.length === 1 ? "" : "s"}`
+                : "Simple pricing"
+            }
+            isLight={isLight}
+          />
+          {variantsList.length === 0 ? (
+            <div className={`${surfaceClass} p-3.5 text-sm ${bodyClass}`}>
+              Simple pricing · list {formatPrice(list)}
+              {pct > 0 ? ` · final ${formatPrice(final)} (${pct}% off)` : ""}
+            </div>
+          ) : (
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {variantsList.map((v, i) => {
+                const vList = Number(v.price ?? v.listPrice ?? 0);
+                const vPct = Number(v.discount ?? v.discountPercent ?? 0) || 0;
+                const vFinal = v.finalPrice ?? computeFinalPrice(vList, vPct);
+                return (
+                  <div key={`variant-detail-${i}`} className={`${surfaceClass} flex gap-3 p-3`}>
+                    <div className={`h-14 w-14 shrink-0 overflow-hidden rounded-xl ${thumbBg}`}>
+                      {v.image ? (
+                        <img
+                          src={v.image}
+                          alt=""
+                          className="h-full w-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className={`flex h-full w-full items-center justify-center ${faintClass}`}>
+                          <Package className="h-5 w-5" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className={`truncate text-sm font-black ${titleClass}`}>
+                          {v.name || v.size || `Variant ${i + 1}`}
+                        </p>
+                        {v.isActive === false ? (
+                          <span className={`text-[9px] font-bold uppercase ${faintClass}`}>
+                            inactive
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className={`mt-0.5 text-[11px] ${mutedClass}`}>
+                        {[v.size, v.portion, v.sku].filter(Boolean).join(" · ") || "—"}
+                      </p>
+                      <p className="mt-1 text-xs font-bold text-[#FF5A1F]">
+                        {formatPrice(vFinal)}
+                        {vPct > 0 ? (
+                          <span className={`ml-1.5 font-semibold line-through ${mutedClass}`}>
+                            {formatPrice(vList)}
+                          </span>
+                        ) : null}
+                      </p>
+                      <p className={`mt-0.5 text-[10px] ${faintClass}`}>
+                        {[
+                          v.calories ? `${v.calories} kcal` : null,
+                          v.preparationTime ? `${v.preparationTime} mins` : null,
+                          vPct > 0 ? `${vPct}% off` : null
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "—"}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
-        <div className="grid sm:grid-cols-3 gap-3">
-          <div className={`${SURFACE} p-3`}>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Variants ({(product.variants || []).length})
-            </p>
-            {(product.variants || []).length === 0 ? (
-              <p className="text-xs text-[var(--admin-faint,#737373)]">None</p>
-            ) : (
-              <ul className="space-y-1.5">
-                {(product.variants || []).map((v, i) => {
-                  const vFinal = v.finalPrice ?? computeFinalPrice(v.price, v.discount ?? 0);
-                  const vPct = Number(v.discount ?? v.discountPercent ?? 0) || 0;
-                  return (
-                    <li key={`${v.sku || v.name}-${i}`} className="text-xs text-[var(--admin-muted,#D4D4D4)]">
-                      <span className="font-bold text-[var(--admin-text,#fff)]">{v.name}</span>
-                      {v.size ? ` · ${v.size}` : ""}
-                      {v.portion ? ` · ${v.portion}` : ""}
-                      {" — "}
-                      {formatPrice(vFinal)}
-                      {vPct > 0 ? ` (${vPct}% off · was ${formatPrice(v.price || 0)})` : ""}
-                      {v.sku ? ` · ${v.sku}` : ""}
-                      {v.isActive === false ? " · inactive" : ""}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-          <div className={`${SURFACE} p-3`}>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Addons ({(product.addons || []).length})
-            </p>
-            {(product.addons || []).length === 0 ? (
-              <p className="text-xs text-[var(--admin-faint,#737373)]">None</p>
-            ) : (
-              <ul className="space-y-1.5">
-                {(product.addons || []).map((a, i) => (
-                  <li key={`${a.name}-${i}`} className="text-xs text-[var(--admin-muted,#D4D4D4)]">
-                    <span className="font-bold text-[var(--admin-text,#fff)]">{a.name}</span>
-                    {" — "}
+        {addonsList.length > 0 ? (
+          <section className="space-y-3">
+            <SectionHeader
+              kicker="Add-ons"
+              title={`${addonsList.length} option${addonsList.length === 1 ? "" : "s"}`}
+              isLight={isLight}
+            />
+            <div className="grid gap-2 sm:grid-cols-2">
+              {addonsList.map((a, i) => (
+                <div
+                  key={`addon-detail-${i}`}
+                  className={`${surfaceClass} flex items-center justify-between gap-3 px-3 py-2.5`}
+                >
+                  <div className="min-w-0">
+                    <p className={`truncate text-sm font-bold ${titleClass}`}>{a.name}</p>
+                    <p className={`text-[10px] ${faintClass}`}>
+                      {a.unitQuantity ?? 1} {a.unit || "pc"}
+                      {a.maxQuantity ? ` · max ${a.maxQuantity}` : ""}
+                      {a.isRequired ? " · required" : ""}
+                      {a.isActive === false ? " · inactive" : ""}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-sm font-black text-[#FF5A1F]">
                     {formatPrice(a.price || 0)}
-                    {a.maxQuantity ? ` · max ${a.maxQuantity}` : ""}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-          <div className={`${SURFACE} p-3`}>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Ingredients ({(product.ingredients || []).length})
-            </p>
-            {(product.ingredients || []).length === 0 ? (
-              <p className="text-xs text-[var(--admin-faint,#737373)]">None</p>
-            ) : (
-              <ul className="space-y-1.5">
-                {(product.ingredients || []).map((ing, i) => (
-                  <li key={`${ing.name}-${i}`} className="text-xs text-[var(--admin-muted,#D4D4D4)]">
-                    <span className="font-bold text-[var(--admin-text,#fff)]">{ing.name}</span>
-                    {" — "}
-                    {ing.quantity} {ing.unit}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
-        {product.image ? (
-          <div>
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
-              Image URL
-            </p>
-            <p className="break-all text-[11px] text-[var(--admin-subtle,#A3A3A3)]">{product.image}</p>
-          </div>
+        {extrasList.length > 0 ? (
+          <section className="space-y-3">
+            <SectionHeader
+              kicker="Extras"
+              title={`${extrasList.length} upsell${extrasList.length === 1 ? "" : "s"}`}
+              isLight={isLight}
+            />
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {extrasList.map((ex, i) => (
+                <div key={`extra-detail-${i}`} className={`${surfaceClass} flex gap-3 p-3`}>
+                  <div className={`h-14 w-14 shrink-0 overflow-hidden rounded-xl ${thumbBg}`}>
+                    {ex.image ? (
+                      <img
+                        src={ex.image}
+                        alt=""
+                        className="h-full w-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className={`flex h-full w-full items-center justify-center ${faintClass}`}>
+                        <UtensilsCrossed className="h-5 w-5" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className={`truncate text-sm font-black ${titleClass}`}>{ex.name}</p>
+                    {ex.description ? (
+                      <p className={`mt-0.5 line-clamp-2 text-[11px] ${mutedClass}`}>
+                        {ex.description}
+                      </p>
+                    ) : null}
+                    <p className="mt-1 text-xs font-bold text-[#FF5A1F]">
+                      {formatPrice(ex.price || 0)}
+                      <span className={`ml-1.5 font-semibold ${faintClass}`}>
+                        {ex.unitQuantity ?? 1} {ex.unit || "pc"}
+                        {ex.maxQuantity ? ` · max ${ex.maxQuantity}` : ""}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        {hasNotesBlock ? (
+          <section className="space-y-3">
+            <SectionHeader kicker="More" title="Allergens, recipe & notes" isLight={isLight} />
+            <div className="grid gap-3 sm:grid-cols-2">
+              {allergensList.length > 0 ? (
+                <div className={`${surfaceClass} p-3.5`}>
+                  <p className={`mb-1.5 text-[11px] font-bold uppercase tracking-wide ${faintClass}`}>
+                    Allergens
+                  </p>
+                  <p className={`text-sm ${bodyClass}`}>{allergensList.join(", ")}</p>
+                </div>
+              ) : null}
+              {product.recipe ? (
+                <div className={`${surfaceClass} p-3.5`}>
+                  <p className={`mb-1.5 text-[11px] font-bold uppercase tracking-wide ${faintClass}`}>
+                    Recipe
+                  </p>
+                  <p className={`text-sm ${bodyClass}`}>{product.recipe}</p>
+                </div>
+              ) : null}
+              {product.notes ? (
+                <div className={`${surfaceClass} p-3.5 sm:col-span-2`}>
+                  <p className={`mb-1.5 text-[11px] font-bold uppercase tracking-wide ${faintClass}`}>
+                    Notes
+                  </p>
+                  <p className={`text-sm leading-relaxed ${bodyClass}`}>{product.notes}</p>
+                </div>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
+
+        {hasCreator ? (
+          <section className="space-y-3">
+            <SectionHeader kicker="Created by" title="Who added this product" isLight={isLight} />
+            <ProductCreatorCard product={product} detailed isLight={isLight} />
+          </section>
         ) : null}
       </div>
     );
@@ -1650,10 +2235,10 @@ const ProductsPage = () => {
               }`}
             >
               <section className="space-y-4">
-                <SectionHeader kicker="Basics" title="Name, slug & SKU" isLight={isLight} />
+                <SectionHeader kicker="Basics" title="Identity & menu order" isLight={isLight} />
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className={`text-xs font-bold sm:col-span-2 ${labelClass}`}>
-                    Product Name *
+                    Product name *
                     <input
                       required
                       value={formData.name}
@@ -1665,37 +2250,39 @@ const ProductsPage = () => {
                           slug: slugTouched ? current.slug : slugifyProduct(name)
                         }));
                       }}
-                      placeholder="Zinger Burger"
+                      placeholder="e.g. Burger DHA"
                       className={INPUT}
                     />
                   </label>
                   <label className={`text-xs font-bold ${labelClass}`}>
-                    Slug
+                    URL slug
                     <input
                       value={formData.slug}
                       onChange={(e) => {
                         setSlugTouched(true);
-                        setFormData({ ...formData, slug: e.target.value });
+                        setFormData((current) => ({ ...current, slug: e.target.value }));
                       }}
-                      placeholder="zinger-burger"
+                      placeholder="auto from name"
                       className={INPUT}
                     />
                   </label>
                   <label className={`text-xs font-bold ${labelClass}`}>
-                    SKU *
+                    Product SKU *
                     <input
                       required
                       value={formData.sku}
-                      onChange={(e) => setFormData({ ...formData, sku: e.target.value })}
-                      placeholder="ZB-001"
+                      onChange={(e) =>
+                        setFormData((current) => ({ ...current, sku: e.target.value }))
+                      }
+                      placeholder="ZB-002"
                       className={INPUT}
                     />
                     <span className="mt-1 block text-[10px] font-medium text-[var(--admin-faint,#737373)]">
-                      Same SKU can be used on different branches. Duplicate SKU on the same branch is blocked.
+                      Unique stock code for this branch. Same SKU is allowed on a different branch.
                     </span>
                   </label>
                   <label className={`text-xs font-bold ${labelClass}`}>
-                    Display Order
+                    Display order
                     <input
                       type="number"
                       min={1}
@@ -1804,74 +2391,340 @@ const ProductsPage = () => {
               </section>
 
               <section className="space-y-4 border-t border-[var(--admin-border,#292D35)] pt-5">
-                <SectionHeader kicker="Pricing" title="List price & discount %" isLight={isLight} />
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                    List Price *
-                    <input
-                      type="number"
-                      required
-                      min={0}
-                      value={formData.price}
-                      onChange={(e) => setFormData({ ...formData, price: e.target.value })}
-                      className={INPUT}
-                    />
-                  </label>
-                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                    Discount %
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={formData.discount}
-                      onChange={(e) => setFormData({ ...formData, discount: e.target.value })}
-                      className={INPUT}
-                    />
-                  </label>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                  <SectionHeader kicker="Pricing" title="How this item is sold" isLight={isLight} />
+                  <div
+                    className={`inline-flex w-full rounded-xl border p-1 sm:w-auto ${
+                      isLight ? "border-slate-200 bg-slate-100" : "border-[#292D35] bg-[#0F1217]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setPricingMode(false)}
+                      className={`flex-1 cursor-pointer rounded-lg px-4 py-2 text-xs font-black transition-all sm:flex-none ${
+                        !useVariants
+                          ? "bg-[#FF5A1F] text-white shadow"
+                          : isLight
+                            ? "text-slate-600"
+                            : "text-neutral-400"
+                      }`}
+                    >
+                      Simple price
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPricingMode(true)}
+                      className={`flex-1 cursor-pointer rounded-lg px-4 py-2 text-xs font-black transition-all sm:flex-none ${
+                        useVariants
+                          ? "bg-[#FF5A1F] text-white shadow"
+                          : isLight
+                            ? "text-slate-600"
+                            : "text-neutral-400"
+                      }`}
+                    >
+                      Size variants
+                    </button>
+                  </div>
                 </div>
+
                 <div className="rounded-xl border border-[#FF5A1F]/25 bg-[#FF5A1F]/10 px-3 py-2.5 text-sm">
                   <span className="text-[var(--admin-muted,#D4D4D4)]">Customer pays </span>
                   <span className="font-black text-white">{formatPrice(previewFinalPrice)}</span>
-                  {previewDiscountPct > 0 ? (
+                  {previewDiscountPct > 0 && previewListPrice > 0 ? (
                     <span className="ml-2 text-xs text-neutral-400 line-through">
                       {formatPrice(previewListPrice)}
                     </span>
                   ) : null}
                 </div>
+
+                {!useVariants ? (
+                  <div className={`${SURFACE} grid gap-3 p-4 sm:grid-cols-3`}>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      List price *
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={formData.price}
+                        onChange={(e) =>
+                          setFormData((current) => ({ ...current, price: e.target.value }))
+                        }
+                        placeholder="e.g. 499"
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Discount %
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.1"
+                        value={formData.discount}
+                        onChange={(e) =>
+                          setFormData((current) => ({ ...current, discount: e.target.value }))
+                        }
+                        placeholder="e.g. 10"
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Discount type
+                      <select
+                        value={normalizeDiscountType(formData.discountType)}
+                        onChange={(e) =>
+                          setFormData((current) => ({
+                            ...current,
+                            discountType: e.target.value
+                          }))
+                        }
+                        className={INPUT}
+                      >
+                        {DISCOUNT_TYPES.map((type) => (
+                          <option key={type.value} value={type.value}>
+                            {type.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <p className="text-[11px] text-[var(--admin-faint,#737373)]">
+                      Each card is a sellable size with its own list price and discount. Top-level
+                      price is not sent when using variants.
+                    </p>
+                    {variants.map((variant, variantIndex) => {
+                      const list = Number(variant.price) || 0;
+                      const vDisc = Math.min(
+                        100,
+                        Math.max(0, Number(variant.discount) || 0)
+                      );
+                      const finalPrice = computeFinalPrice(list, vDisc);
+                      return (
+                        <div
+                          key={`variant-${variantIndex}`}
+                          className={`${SURFACE} space-y-3 p-3.5 sm:p-4`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-black uppercase tracking-wide text-[var(--admin-muted,#D4D4D4)]">
+                              Variant {variantIndex + 1}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                              <span className="text-[var(--admin-faint,#737373)]">
+                                List{" "}
+                                <span className="font-bold text-[var(--admin-text,#fff)]">
+                                  {formatPrice(list)}
+                                </span>
+                              </span>
+                              <span className="text-[var(--admin-faint,#737373)]">
+                                Final{" "}
+                                <span className="font-bold text-emerald-400">
+                                  {formatPrice(finalPrice)}
+                                </span>
+                              </span>
+                              {variants.length > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVariants((prev) =>
+                                      prev.filter((_, idx) => idx !== variantIndex)
+                                    )
+                                  }
+                                  className="cursor-pointer font-bold text-red-400"
+                                >
+                                  Remove
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Name *
+                              <input
+                                value={variant.name}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "name", e.target.value)
+                                }
+                                placeholder="Regular"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Size
+                              <input
+                                value={variant.size}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "size", e.target.value)
+                                }
+                                placeholder="Regular"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Portion
+                              <input
+                                value={variant.portion}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "portion", e.target.value)
+                                }
+                                placeholder="1 person"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Price *
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={variant.price}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "price", e.target.value)
+                                }
+                                placeholder="499"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Discount %
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="0.1"
+                                value={variant.discount}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "discount", e.target.value)
+                                }
+                                placeholder="10"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Discount type
+                              <select
+                                value={normalizeDiscountType(variant.discountType)}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "discountType", e.target.value)
+                                }
+                                className={INPUT}
+                              >
+                                {DISCOUNT_TYPES.map((type) => (
+                                  <option key={type.value} value={type.value}>
+                                    {type.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Variant SKU
+                              <input
+                                value={variant.sku}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "sku", e.target.value)
+                                }
+                                placeholder="ZB-REG"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Calories
+                              <input
+                                type="number"
+                                min="0"
+                                value={variant.calories}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "calories", e.target.value)
+                                }
+                                placeholder="e.g. 520"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              Prep time (mins)
+                              <input
+                                type="number"
+                                min="0"
+                                value={variant.preparationTime}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "preparationTime", e.target.value)
+                                }
+                                placeholder="e.g. 12"
+                                className={INPUT}
+                              />
+                            </label>
+                            <label className="flex cursor-pointer items-end gap-2 text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                              <input
+                                type="checkbox"
+                                checked={variant.isActive !== false}
+                                onChange={(e) =>
+                                  updateVariantAt(variantIndex, "isActive", e.target.checked)
+                                }
+                                className="rounded border-[var(--admin-border,#292D35)] text-[var(--color-admin-accent,#FF5A1F)]"
+                              />
+                              Active
+                            </label>
+                          </div>
+                          <CatalogImageField
+                            label="Variant image"
+                            imageUrl={variant.image}
+                            showUrlInput
+                            onImageChange={(url) =>
+                              updateVariantAt(variantIndex, "image", url)
+                            }
+                            uploadType="product"
+                            frontendDomainUrl={getFrontendDomainUrl()}
+                            onError={(message) => addToast("Upload Failed", message, "error")}
+                          />
+                        </div>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setVariants((prev) => [...prev, emptyVariant()])}
+                      className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--admin-border,#343943)] bg-[var(--admin-surface,#0F1217)]/50 px-4 py-3 text-sm font-bold text-[var(--admin-muted,#D4D4D4)] transition-colors hover:border-[var(--color-admin-accent,#FF5A1F)]"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Add variant
+                    </button>
+                  </div>
+                )}
               </section>
 
-              <section className="grid gap-4 border-t border-[var(--admin-border,#292D35)] pt-5 sm:grid-cols-3">
-                <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                  Stock Qty
-                  <input
-                    type="number"
-                    min={0}
-                    value={formData.stockQuantity}
-                    onChange={(e) => setFormData({ ...formData, stockQuantity: e.target.value })}
-                    className={INPUT}
-                  />
-                </label>
-                <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                  Calories
-                  <input
-                    type="number"
-                    min={0}
-                    value={formData.calories}
-                    onChange={(e) => setFormData({ ...formData, calories: e.target.value })}
-                    className={INPUT}
-                  />
-                </label>
-                <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                  Prep (mins)
-                  <input
-                    type="number"
-                    min={1}
-                    value={formData.preparationTime}
-                    onChange={(e) => setFormData({ ...formData, preparationTime: e.target.value })}
-                    className={INPUT}
-                  />
-                </label>
-              </section>
+              {!useVariants ? (
+                <section className="grid gap-4 border-t border-[var(--admin-border,#292D35)] pt-5 sm:grid-cols-2">
+                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                    Calories
+                    <input
+                      type="number"
+                      min={0}
+                      value={formData.calories}
+                      onChange={(e) =>
+                        setFormData((current) => ({ ...current, calories: e.target.value }))
+                      }
+                      placeholder="e.g. 520"
+                      className={INPUT}
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                    Prep time (mins)
+                    <input
+                      type="number"
+                      min={0}
+                      value={formData.preparationTime}
+                      onChange={(e) =>
+                        setFormData((current) => ({
+                          ...current,
+                          preparationTime: e.target.value
+                        }))
+                      }
+                      placeholder="e.g. 15"
+                      className={INPUT}
+                    />
+                  </label>
+                </section>
+              ) : null}
 
               <section className="space-y-4 border-t border-[var(--admin-border,#292D35)] pt-5">
                 <SectionHeader kicker="Availability" title="Days, hours & status" isLight={isLight} />
@@ -2108,266 +2961,231 @@ const ProductsPage = () => {
                 </button>
               </section>
 
-              <section className="space-y-4 border-t border-[var(--admin-border,#292D35)] pt-5">
-                <SectionHeader kicker="Variants" title="Sizes & portions" isLight={isLight} />
-                <div className="space-y-3">
-                  {variants.map((v, i) => {
-                    const vFinal = computeFinalPrice(v.price, v.discount ?? 0);
-                    return (
-                      <div
-                        key={`variant-${i}-${v.sku || v.name}`}
-                        className="rounded-xl border border-[#292D35] bg-[#14171C] p-3 space-y-2"
-                      >
-                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                          <input
-                            value={v.name}
-                            onChange={(e) => updateVariantAt(i, "name", e.target.value)}
-                            placeholder="Name"
-                            className={INPUT}
-                          />
-                          <input
-                            value={v.size}
-                            onChange={(e) => updateVariantAt(i, "size", e.target.value)}
-                            placeholder="Size"
-                            className={INPUT}
-                          />
-                          <input
-                            value={v.portion}
-                            onChange={(e) => updateVariantAt(i, "portion", e.target.value)}
-                            placeholder="Portion"
-                            className={INPUT}
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            value={v.price}
-                            onChange={(e) => updateVariantAt(i, "price", parseFloat(e.target.value) || 0)}
-                            placeholder="Price"
-                            className={INPUT}
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            value={v.discount ?? 0}
-                            onChange={(e) => updateVariantAt(i, "discount", parseFloat(e.target.value) || 0)}
-                            placeholder="Discount %"
-                            className={INPUT}
-                          />
-                          <input
-                            value={v.sku}
-                            onChange={(e) => updateVariantAt(i, "sku", e.target.value)}
-                            placeholder="SKU"
-                            className={INPUT}
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                          <span className="text-neutral-400">
-                            Final: <span className="font-bold text-white">{formatPrice(vFinal)}</span>
-                          </span>
-                          <label className="inline-flex items-center gap-2 text-neutral-300">
-                            <input
-                              type="checkbox"
-                              checked={v.isActive !== false}
-                              onChange={(e) => updateVariantAt(i, "isActive", e.target.checked)}
-                              className="rounded text-[#FF5A1F]"
-                            />
-                            Active
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => setVariants((prev) => prev.filter((_, idx) => idx !== i))}
-                            className="font-bold text-red-400"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="rounded-xl border border-dashed border-[#343943] p-3 space-y-2">
-                  <p className="text-[11px] font-bold text-neutral-400">Add variant</p>
-                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    <input
-                      placeholder="Name"
-                      value={formData.variantName}
-                      onChange={(e) => setFormData({ ...formData, variantName: e.target.value })}
-                      className={INPUT}
-                    />
-                    <input
-                      placeholder="Size"
-                      value={formData.variantSize}
-                      onChange={(e) => setFormData({ ...formData, variantSize: e.target.value })}
-                      className={INPUT}
-                    />
-                    <input
-                      placeholder="Portion"
-                      value={formData.variantPortion}
-                      onChange={(e) => setFormData({ ...formData, variantPortion: e.target.value })}
-                      className={INPUT}
-                    />
-                    <input
-                      type="number"
-                      placeholder="Price"
-                      value={formData.variantPrice}
-                      onChange={(e) => setFormData({ ...formData, variantPrice: e.target.value })}
-                      className={INPUT}
-                    />
-                    <input
-                      type="number"
-                      placeholder="Discount %"
-                      value={formData.variantDiscount}
-                      onChange={(e) => setFormData({ ...formData, variantDiscount: e.target.value })}
-                      className={INPUT}
-                    />
-                    <input
-                      placeholder="SKU"
-                      value={formData.variantSku}
-                      onChange={(e) => setFormData({ ...formData, variantSku: e.target.value })}
-                      className={INPUT}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={addVariant}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#252830] px-3 py-1.5 text-xs font-bold text-neutral-300"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add variant
-                  </button>
-                </div>
-              </section>
-
               <section className="space-y-3 border-t border-[var(--admin-border,#292D35)] pt-5">
-                <SectionHeader kicker="Addons" title="Optional extras" isLight={isLight} />
+                <SectionHeader kicker="Add-ons" title="Modifiers" isLight={isLight} />
+                <p className="text-[11px] text-[var(--admin-faint,#737373)]">
+                  Optional modifiers (extra cheese, sauce). Charged per unit — not the same as extras.
+                </p>
                 {addons.map((a, i) => (
-                  <div key={`addon-${i}`} className="grid gap-2 rounded-xl border border-[#292D35] bg-[#14171C] p-3 sm:grid-cols-4">
-                    <input value={a.name} onChange={(e) => updateAddonAt(i, "name", e.target.value)} className={INPUT} />
-                    <input
-                      type="number"
-                      value={a.price}
-                      onChange={(e) => updateAddonAt(i, "price", parseFloat(e.target.value) || 0)}
-                      className={INPUT}
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      value={a.maxQuantity ?? ""}
-                      onChange={(e) => updateAddonAt(i, "maxQuantity", parseInt(e.target.value, 10) || void 0)}
-                      placeholder="Max qty"
-                      className={INPUT}
-                    />
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <label className="inline-flex items-center gap-1">
+                  <div
+                    key={`addon-${i}`}
+                    className={`${SURFACE} space-y-3 p-3.5`}
+                  >
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Name
                         <input
-                          type="checkbox"
-                          checked={a.isRequired === true}
-                          onChange={(e) => updateAddonAt(i, "isRequired", e.target.checked)}
+                          value={a.name}
+                          onChange={(e) => updateAddonAt(i, "name", e.target.value)}
+                          placeholder="e.g. Extra Cheese"
+                          className={INPUT}
                         />
-                        Required
                       </label>
-                      <label className="inline-flex items-center gap-1">
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Price
                         <input
-                          type="checkbox"
-                          checked={a.isActive !== false}
-                          onChange={(e) => updateAddonAt(i, "isActive", e.target.checked)}
+                          type="number"
+                          min="0"
+                          value={a.price}
+                          onChange={(e) => updateAddonAt(i, "price", e.target.value)}
+                          placeholder="e.g. 80"
+                          className={INPUT}
                         />
-                        Active
                       </label>
-                      <button type="button" onClick={() => setAddons((p) => p.filter((_, idx) => idx !== i))} className="text-red-400 font-bold">
-                        ×
-                      </button>
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Unit
+                        <input
+                          value={a.unit}
+                          onChange={(e) => updateAddonAt(i, "unit", e.target.value)}
+                          placeholder="pc / ml / g"
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Unit quantity
+                        <input
+                          type="number"
+                          min="1"
+                          value={a.unitQuantity}
+                          onChange={(e) => updateAddonAt(i, "unitQuantity", e.target.value)}
+                          placeholder="e.g. 1"
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Max per order
+                        <input
+                          type="number"
+                          min="1"
+                          value={a.maxQuantity ?? ""}
+                          onChange={(e) => updateAddonAt(i, "maxQuantity", e.target.value)}
+                          placeholder="e.g. 2"
+                          className={INPUT}
+                        />
+                      </label>
+                      <div className="flex flex-wrap items-end gap-3 pb-1 text-[11px]">
+                        <label className="inline-flex items-center gap-1.5 font-bold text-[var(--admin-muted,#D4D4D4)]">
+                          <input
+                            type="checkbox"
+                            checked={a.isRequired === true}
+                            onChange={(e) => updateAddonAt(i, "isRequired", e.target.checked)}
+                          />
+                          Required
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 font-bold text-[var(--admin-muted,#D4D4D4)]">
+                          <input
+                            type="checkbox"
+                            checked={a.isActive !== false}
+                            onChange={(e) => updateAddonAt(i, "isActive", e.target.checked)}
+                          />
+                          Active
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setAddons((prev) => prev.filter((_, idx) => idx !== i))}
+                          className="cursor-pointer font-bold text-red-400"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
+                    <CatalogImageField
+                      label="Addon image"
+                      imageUrl={a.image || ""}
+                      showUrlInput
+                      onImageChange={(url) => updateAddonAt(i, "image", url)}
+                      uploadType="product"
+                      frontendDomainUrl={getFrontendDomainUrl()}
+                      onError={(message) => addToast("Upload Failed", message, "error")}
+                    />
                   </div>
                 ))}
-                <div className="grid gap-2 sm:grid-cols-3">
-                  <input
-                    placeholder="Addon name"
-                    value={formData.addonName}
-                    onChange={(e) => setFormData({ ...formData, addonName: e.target.value })}
-                    className={INPUT}
-                  />
-                  <input
-                    type="number"
-                    placeholder="Price"
-                    value={formData.addonPrice}
-                    onChange={(e) => setFormData({ ...formData, addonPrice: e.target.value })}
-                    className={INPUT}
-                  />
-                  <input
-                    type="number"
-                    placeholder="Max qty"
-                    value={formData.addonMaxQuantity}
-                    onChange={(e) => setFormData({ ...formData, addonMaxQuantity: e.target.value })}
-                    className={INPUT}
-                  />
-                </div>
-                <div className="flex flex-wrap gap-4 text-[11px]">
-                  <label className="inline-flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={formData.addonIsRequired}
-                      onChange={(e) => setFormData({ ...formData, addonIsRequired: e.target.checked })}
-                    />
-                    Required default
-                  </label>
-                  <label className="inline-flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={formData.addonIsActive}
-                      onChange={(e) => setFormData({ ...formData, addonIsActive: e.target.checked })}
-                    />
-                    Active default
-                  </label>
-                </div>
-                <button type="button" onClick={addAddon} className="text-xs font-bold text-[#FF5A1F]">
-                  + Add addon
+                <button
+                  type="button"
+                  onClick={() => setAddons((prev) => [...prev, emptyAddonRow()])}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-[var(--admin-border,#343943)] px-3 py-2 text-xs font-bold text-[#FF5A1F]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add modifier
                 </button>
               </section>
 
-              <section className="space-y-3 border-t border-[var(--admin-border,#292D35)] pt-5">
-                <SectionHeader kicker="Ingredients" title="Recipe breakdown" isLight={isLight} />
-                {ingredients.map((ing, i) => (
-                  <div key={`ing-${i}`} className="grid gap-2 sm:grid-cols-4 rounded-xl border border-[#292D35] bg-[#14171C] p-3">
-                    <input value={ing.name} onChange={(e) => updateIngredientAt(i, "name", e.target.value)} className={INPUT} />
-                    <input
-                      type="number"
-                      value={ing.quantity}
-                      onChange={(e) => updateIngredientAt(i, "quantity", parseFloat(e.target.value) || 0)}
-                      className={INPUT}
+              <section className="space-y-4 border-t border-[var(--admin-border,#292D35)] pt-5">
+                <SectionHeader kicker="Extras" title="Upsells" isLight={isLight} />
+                <p className="text-[11px] text-[var(--admin-faint,#737373)]">
+                  Separate upsell items (sides, drinks) with image and short description.
+                </p>
+                {extras.map((ex, i) => (
+                  <div key={`extra-${i}`} className={`${SURFACE} space-y-3 p-3.5`}>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)] sm:col-span-2 lg:col-span-1">
+                        Name
+                        <input
+                          value={ex.name}
+                          onChange={(e) => updateExtraAt(i, "name", e.target.value)}
+                          placeholder="e.g. Crispy Fries Bucket"
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Price
+                        <input
+                          type="number"
+                          min="0"
+                          value={ex.price}
+                          onChange={(e) => updateExtraAt(i, "price", e.target.value)}
+                          placeholder="e.g. 250"
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Unit
+                        <input
+                          value={ex.unit}
+                          onChange={(e) => updateExtraAt(i, "unit", e.target.value)}
+                          placeholder="portion / pc"
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Unit quantity
+                        <input
+                          type="number"
+                          min="1"
+                          value={ex.unitQuantity}
+                          onChange={(e) => updateExtraAt(i, "unitQuantity", e.target.value)}
+                          placeholder="e.g. 1"
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                        Max per order
+                        <input
+                          type="number"
+                          min="1"
+                          value={ex.maxQuantity ?? ""}
+                          onChange={(e) => updateExtraAt(i, "maxQuantity", e.target.value)}
+                          placeholder="e.g. 3"
+                          className={INPUT}
+                        />
+                      </label>
+                      <div className="flex flex-wrap items-end gap-3 pb-1 text-[11px]">
+                        <label className="inline-flex items-center gap-1.5 font-bold text-[var(--admin-muted,#D4D4D4)]">
+                          <input
+                            type="checkbox"
+                            checked={ex.isRequired === true}
+                            onChange={(e) => updateExtraAt(i, "isRequired", e.target.checked)}
+                          />
+                          Required
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 font-bold text-[var(--admin-muted,#D4D4D4)]">
+                          <input
+                            type="checkbox"
+                            checked={ex.isActive !== false}
+                            onChange={(e) => updateExtraAt(i, "isActive", e.target.checked)}
+                          />
+                          Active
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setExtras((prev) => prev.filter((_, idx) => idx !== i))}
+                          className="cursor-pointer font-bold text-red-400"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                    <label className="block text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
+                      Description
+                      <textarea
+                        rows={2}
+                        value={ex.description}
+                        onChange={(e) => updateExtraAt(i, "description", e.target.value)}
+                        placeholder="e.g. Large crispy fries to share"
+                        className={INPUT}
+                      />
+                    </label>
+                    <CatalogImageField
+                      label="Extra image"
+                      imageUrl={ex.image}
+                      showUrlInput
+                      onImageChange={(url) => updateExtraAt(i, "image", url)}
+                      uploadType="product"
+                      frontendDomainUrl={getFrontendDomainUrl()}
+                      onError={(message) => addToast("Upload Failed", message, "error")}
                     />
-                    <input value={ing.unit} onChange={(e) => updateIngredientAt(i, "unit", e.target.value)} className={INPUT} />
-                    <button type="button" onClick={() => setIngredients((p) => p.filter((_, idx) => idx !== i))} className="text-red-400 font-bold text-xs">
-                      Remove
-                    </button>
                   </div>
                 ))}
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    placeholder="Name"
-                    value={formData.ingredientName}
-                    onChange={(e) => setFormData({ ...formData, ingredientName: e.target.value })}
-                    className={INPUT}
-                  />
-                  <input
-                    type="number"
-                    placeholder="Qty"
-                    value={formData.ingredientQty}
-                    onChange={(e) => setFormData({ ...formData, ingredientQty: e.target.value })}
-                    className={INPUT}
-                  />
-                  <input
-                    placeholder="Unit"
-                    value={formData.ingredientUnit}
-                    onChange={(e) => setFormData({ ...formData, ingredientUnit: e.target.value })}
-                    className={INPUT}
-                  />
-                </div>
-                <button type="button" onClick={addIngredient} className="text-xs font-bold text-[#FF5A1F]">
-                  + Add ingredient
+                <button
+                  type="button"
+                  onClick={() => setExtras((prev) => [...prev, emptyExtra()])}
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--admin-border,#343943)] bg-[var(--admin-surface,#0F1217)]/50 px-4 py-3 text-sm font-bold text-[var(--admin-muted,#D4D4D4)] transition-colors hover:border-[var(--color-admin-accent,#FF5A1F)]"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add extra
                 </button>
               </section>
+
 
               <div className="flex justify-end border-t border-[var(--admin-border,#2A2F38)] pt-4">
                 <button
@@ -3291,33 +4109,77 @@ const ProductsPage = () => {
       )}
 
       {detailProduct && (
-        <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/70 p-0 backdrop-blur-xs sm:items-center sm:p-4">
-          <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-elevated,#191B20)] shadow-2xl animate-in slide-in-from-bottom-4 sm:rounded-2xl sm:zoom-in-95">
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--admin-border,#292D35)] p-4 sm:p-5">
+        <div
+          className={`fixed inset-0 z-[70] flex items-end justify-center p-0 backdrop-blur-[2px] sm:items-center sm:p-4 ${
+            isLight ? "bg-slate-900/40" : "bg-black/70"
+          }`}
+          onClick={() => setDetailProduct(null)}
+          role="presentation"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Details for ${detailProduct.name}`}
+            onClick={(event) => event.stopPropagation()}
+            className={`flex max-h-[94vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border shadow-2xl animate-in slide-in-from-bottom-4 sm:max-h-[90vh] sm:rounded-2xl sm:zoom-in-95 ${
+              isLight
+                ? "border-slate-200 bg-white"
+                : "border-[#292D35] bg-[#191B20]"
+            }`}
+          >
+            <div
+              className={`flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3 sm:px-5 ${
+                isLight ? "border-slate-200" : "border-[#292D35]"
+              }`}
+            >
               <div className="min-w-0">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-admin-accent,#FF5A1F)]">
-                  Full product details
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[#FF5A1F]">
+                  Product details
                 </p>
-                <h3 className="truncate text-lg font-black text-[var(--admin-text,#fff)]">
+                <p
+                  className={`truncate text-sm font-bold ${
+                    isLight ? "text-slate-900" : "text-white"
+                  }`}
+                >
                   {detailProduct.name}
-                </h3>
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setDetailProduct(null)}
-                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--admin-border,#292D35)] text-[var(--admin-subtle,#A3A3A3)] hover:text-[var(--admin-text,#fff)]"
+                className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border transition hover:border-[#FF5A1F]/40 hover:text-[#FF5A1F] ${
+                  isLight
+                    ? "border-slate-200 text-slate-500"
+                    : "border-[#292D35] text-neutral-400"
+                }`}
                 title="Close"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            {detailProduct.image ? (
-              <div className="relative max-h-48 w-full shrink-0 overflow-hidden border-b border-[var(--admin-border,#292D35)]">
-                <img src={detailProduct.image} alt={detailProduct.name} className="h-full w-full object-cover" />
-              </div>
-            ) : null}
-            <div className="overflow-y-auto p-4 sm:p-5">{renderProductDetailBody(detailProduct)}</div>
-            <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--admin-border,#292D35)] p-4">
+
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5 sm:py-5">
+              {renderProductDetailBody(detailProduct)}
+            </div>
+
+            <div
+              className={`flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 py-3 sm:px-5 ${
+                isLight
+                  ? "border-slate-200 bg-white"
+                  : "border-[#292D35] bg-[#191B20]"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setDetailProduct(null)}
+                className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-bold transition ${
+                  isLight
+                    ? "border-slate-200 text-slate-600 hover:text-slate-900"
+                    : "border-[#292D35] text-neutral-300 hover:text-white"
+                }`}
+              >
+                Close
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -3325,17 +4187,10 @@ const ProductsPage = () => {
                   setDetailProduct(null);
                   askConfirm("edit", current);
                 }}
-                className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[var(--color-admin-accent,#FF5A1F)] px-4 py-2 text-sm font-bold text-white"
+                className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#FF5A1F] px-4 py-2.5 text-sm font-bold text-white shadow-md shadow-[#FF5A1F]/20 transition hover:bg-[#E04810]"
               >
                 <Edit2 className="h-4 w-4" />
-                Edit
-              </button>
-              <button
-                type="button"
-                onClick={() => setDetailProduct(null)}
-                className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--admin-border,#292D35)] px-4 py-2 text-sm font-bold text-[var(--admin-muted,#D4D4D4)]"
-              >
-                Close
+                Edit product
               </button>
             </div>
           </div>
