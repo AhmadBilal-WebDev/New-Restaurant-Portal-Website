@@ -841,7 +841,7 @@ const ProductDetailModal = ({
                           type="button"
                           onClick={() => toggleExtra(extra)}
                           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                          title={extra.description || extra.name}
+                          title={extra.name}
                         >
                           <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-[#F7F1E7]">
                             {extra.image ? (
@@ -876,11 +876,6 @@ const ProductDetailModal = ({
                               {Number(extra.maxQuantity) > 0 ? (
                                 <span className="text-[10px] font-medium text-[#9AA0A8]">
                                   · max {extra.maxQuantity}
-                                </span>
-                              ) : null}
-                              {extra.description ? (
-                                <span className="min-w-0 truncate text-[10px] font-medium text-[#9AA0A8]">
-                                  · {extra.description}
                                 </span>
                               ) : null}
                             </div>

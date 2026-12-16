@@ -488,7 +488,6 @@ function mapExtra(row, index = 0) {
     name,
     price: numberValue(record, ["price"], 0),
     image: textValue(record, ["image", "imageUrl"]),
-    description: textValue(record, ["description", "desc"]),
     unit: textValue(record, ["unit", "unitType", "uom", "measure"]) || "pc",
     unitQuantity: unitQuantity > 0 ? unitQuantity : 1,
     isActive: boolValue(record, ["isActive", "active"], true),

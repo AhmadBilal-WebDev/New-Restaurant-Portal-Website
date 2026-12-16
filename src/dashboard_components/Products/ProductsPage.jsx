@@ -183,7 +183,6 @@ const emptyExtra = () => ({
   name: "",
   price: "",
   image: "",
-  description: "",
   unit: "pc",
   unitQuantity: "1",
   maxQuantity: "",
@@ -653,7 +652,6 @@ function extraFromApi(e) {
     name: String(e?.name || ""),
     price: e?.price === "" || e?.price == null ? "" : String(e.price),
     image: String(e?.image || ""),
-    description: String(e?.description || ""),
     unit: String(e?.unit || "pc"),
     unitQuantity: String(e?.unitQuantity ?? 1),
     isActive: e?.isActive !== false,
@@ -667,7 +665,6 @@ function payloadExtraRow(e) {
     name: String(e.name || "").trim(),
     price: Number(e.price) || 0,
     image: String(e.image || "").trim(),
-    description: String(e.description || "").trim(),
     unit: String(e.unit || "pc").trim() || "pc",
     unitQuantity: Math.max(1, parseInt(e.unitQuantity, 10) || 1),
     isActive: e.isActive !== false,
@@ -2119,11 +2116,6 @@ const ProductsPage = () => {
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className={`truncate text-sm font-black ${titleClass}`}>{ex.name}</p>
-                    {ex.description ? (
-                      <p className={`mt-0.5 line-clamp-2 text-[11px] ${mutedClass}`}>
-                        {ex.description}
-                      </p>
-                    ) : null}
                     <p className="mt-1 text-xs font-bold text-[#FF5A1F]">
                       {formatPrice(ex.price || 0)}
                       <span className={`ml-1.5 font-semibold ${faintClass}`}>
@@ -3284,7 +3276,7 @@ const ProductsPage = () => {
               <section className="space-y-4 border-t border-[var(--admin-border,#292D35)] pt-5">
                 <SectionHeader kicker="Extras" title="Upsells" isLight={isLight} />
                 <p className="text-[11px] text-[var(--admin-faint,#737373)]">
-                  Separate upsell items (sides, drinks) with image and short description.
+                  Separate upsell items (sides, drinks) with image.
                 </p>
                 {extras.map((ex, i) => (
                   <div key={`extra-${i}`} className={`${SURFACE} space-y-3 p-3.5`}>
@@ -3366,16 +3358,6 @@ const ProductsPage = () => {
                         </button>
                       </div>
                     </div>
-                    <label className="block text-xs font-bold text-[var(--admin-muted,#D4D4D4)]">
-                      Description
-                      <textarea
-                        rows={2}
-                        value={ex.description}
-                        onChange={(e) => updateExtraAt(i, "description", e.target.value)}
-                        placeholder="e.g. Large crispy fries to share"
-                        className={INPUT}
-                      />
-                    </label>
                     <CatalogImageField
                       label="Extra image"
                       imageUrl={ex.image}

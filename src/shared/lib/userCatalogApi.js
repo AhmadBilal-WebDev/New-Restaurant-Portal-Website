@@ -238,7 +238,6 @@ function mapExtra(item, index) {
     name,
     price: numberValue(row, ["price"], 0),
     image: textValue(row, ["image", "imageUrl"]) || void 0,
-    description: textValue(row, ["description", "desc"]),
     unit: unitRaw,
     unitQuantity: unitQuantity > 0 ? unitQuantity : 1,
     isRequired: boolValue(row, ["isRequired"], false),
