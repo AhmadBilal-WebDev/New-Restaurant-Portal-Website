@@ -9,7 +9,9 @@ import {
   Loader2,
   MapPin,
   ShoppingBag,
-  UserRound
+  Store,
+  UserRound,
+  Wallet
 } from "lucide-react";
 import { useRestaurant } from "@/contexts/RestaurantContext";
 import { CustomerAuthModal } from "@/components/Customer/CustomerAuthModal";
@@ -38,6 +40,18 @@ function money(formatPrice, value) {
   return `Rs ${Number(value) || 0}`;
 }
 
+function formatModifierLine(list = []) {
+  return (Array.isArray(list) ? list : [])
+    .map((row) => {
+      const name = row?.name || "";
+      if (!name) return "";
+      const qty = Math.max(1, Number(row?.quantity) || 1);
+      return qty > 1 ? `${name} ×${qty}` : name;
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
 function CheckoutReviewPage() {
   const router = useRouter();
   const { customerUser, formatPrice, addToast, config } = useRestaurant();
@@ -50,6 +64,8 @@ function CheckoutReviewPage() {
   const [isResolvingAddress, setIsResolvingAddress] = useState(false);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [placedOrder, setPlacedOrder] = useState(null);
+  const [paymentType, setPaymentType] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("");
 
   useEffect(() => {
     const saved = readCheckoutSession();
@@ -65,6 +81,16 @@ function CheckoutReviewPage() {
   const fulfillment = response?.fulfillment || response?.checkout?.fulfillment || null;
   const priceSummary =
     response?.priceSummary || response?.checkout?.priceSummary || null;
+  const paymentOptions = useMemo(() => {
+    if (Array.isArray(response?.paymentOptions) && response.paymentOptions.length) {
+      return response.paymentOptions;
+    }
+    if (Array.isArray(fulfillment?.paymentOptions) && fulfillment.paymentOptions.length) {
+      return fulfillment.paymentOptions;
+    }
+    return [];
+  }, [response, fulfillment]);
+
   const items = useMemo(() => {
     if (Array.isArray(response?.checkoutItems) && response.checkoutItems.length) {
       return response.checkoutItems;
@@ -74,6 +100,51 @@ function CheckoutReviewPage() {
     if (Array.isArray(session?.fallbackItems)) return session.fallbackItems;
     return [];
   }, [response, session?.fallbackItems]);
+
+  // Prefill payment once from API placeOrderPayload hint (cod / cash).
+  useEffect(() => {
+    if (!response || paymentType) return;
+    const hint = response.placeOrderPayload || response.testPlaceOrderBody || {};
+    const typeHint = String(hint.paymentType || "").trim();
+    const methodHint = String(hint.paymentMethod || "").trim();
+    const options = Array.isArray(response.paymentOptions)
+      ? response.paymentOptions
+      : Array.isArray(response.fulfillment?.paymentOptions)
+        ? response.fulfillment.paymentOptions
+        : [];
+    if (!options.length) return;
+
+    const matchType =
+      options.find((opt) => opt?.type === typeHint) ||
+      options.find((opt) => opt?.type === "cod") ||
+      options[0];
+    if (!matchType?.type) return;
+    setPaymentType(matchType.type);
+
+    const methods = Array.isArray(matchType.methods) ? matchType.methods : [];
+    const matchMethod =
+      methods.find((m) => m?.key === methodHint) ||
+      methods.find((m) => m?.key === "cash") ||
+      methods[0];
+    if (matchMethod?.key) setPaymentMethod(matchMethod.key);
+  }, [response, paymentType]);
+
+  const selectedPaymentGroup = useMemo(
+    () => paymentOptions.find((opt) => opt?.type === paymentType) || null,
+    [paymentOptions, paymentType]
+  );
+
+  const availableMethods = useMemo(
+    () => (Array.isArray(selectedPaymentGroup?.methods) ? selectedPaymentGroup.methods : []),
+    [selectedPaymentGroup]
+  );
+
+  useEffect(() => {
+    if (!paymentType || !availableMethods.length) return;
+    if (!availableMethods.some((m) => m?.key === paymentMethod)) {
+      setPaymentMethod(availableMethods[0]?.key || "");
+    }
+  }, [paymentType, availableMethods, paymentMethod]);
 
   const locationCoords = useMemo(() => {
     const lat =
@@ -114,7 +185,6 @@ function CheckoutReviewPage() {
     const address =
       fulfillment?.deliveryAddress || requestPayload?.deliveryAddress || "";
     const branchName = branch?.name || requestPayload?.branchName || "";
-    // Prefer reverse-geocoded address; avoid showing branch city as "your location".
     const area =
       resolvedAddress ||
       (fallbackArea && fallbackArea !== branchName ? fallbackArea : "") ||
@@ -164,7 +234,6 @@ function CheckoutReviewPage() {
         "",
       deliveryFee: Number(basePayload.deliveryFee) || 0,
       notes: basePayload.notes || draft.deliveryNotes || "",
-      paymentMethod: basePayload.paymentMethod || draft.paymentMethod || "cod",
       customerName: customerUser?.name || draft.fullName || basePayload.customerName || "",
       customerContact:
         customerUser?.phone ||
@@ -185,29 +254,27 @@ function CheckoutReviewPage() {
         );
         return;
       }
-      const next = {
+      const enriched = {
         ...(session || {}),
         requestPayload: payload,
-        response: result.data,
-        updatedAt: new Date().toISOString(),
-        readyForPlaceOrder: true
-      };
-      const enriched = {
-        ...next,
         response: {
           ...(result.data || {}),
           checkoutItems: result.checkoutItems,
           success: result.success,
           checkoutAllowed: result.checkoutAllowed,
           nextStep: result.nextStep,
-          nextApi: result.nextApi
-        }
+          nextApi: result.nextApi,
+          paymentOptions: result.paymentOptions,
+          placeOrderPayload: result.placeOrderPayload
+        },
+        updatedAt: new Date().toISOString(),
+        readyForPlaceOrder: true
       };
       writeCheckoutSession(enriched);
       setSession(enriched);
       addToast(
         "Ready to place order",
-        "Your account details are loaded. You can place the order next.",
+        "Select a payment method, then place your order.",
         "success"
       );
     } finally {
@@ -228,7 +295,9 @@ function CheckoutReviewPage() {
     writeGuestCart([]);
     clearGuestCart();
     try {
-      await clearUserCart(getPublicFrontendDomainUrl());
+      if (result.cartCleared !== true) {
+        await clearUserCart(getPublicFrontendDomainUrl());
+      }
     } catch {
       // Non-blocking — order already placed.
     }
@@ -240,11 +309,21 @@ function CheckoutReviewPage() {
     );
   };
 
+  const canPlaceOrder = Boolean(paymentType && paymentMethod);
+
   const handlePlaceOrderClick = async () => {
     if (!customerUser) {
       setAuthIntent("login");
       setIsAuthOpen(true);
       addToast("Login required", "Sign in to place your order.", "info");
+      return;
+    }
+    if (!canPlaceOrder) {
+      addToast(
+        "Payment required",
+        "Select how you want to pay before placing the order.",
+        "error"
+      );
       return;
     }
     if (isPlacingOrder) return;
@@ -256,22 +335,12 @@ function CheckoutReviewPage() {
         requestPayload,
         items,
         useCheckout: true,
-        frontendDomainUrl: getPublicFrontendDomainUrl()
+        frontendDomainUrl: getPublicFrontendDomainUrl(),
+        paymentType,
+        paymentMethod
       });
 
-      let result = await placeUserOrder(checkoutBody, getPublicFrontendDomainUrl());
-
-      // If prepared-checkout path fails, retry with full items payload.
-      if (!result.ok && checkoutBody.useCheckout === true) {
-        const fullBody = buildPlaceOrderPayload({
-          checkoutResponse: response,
-          requestPayload,
-          items,
-          useCheckout: false,
-          frontendDomainUrl: getPublicFrontendDomainUrl()
-        });
-        result = await placeUserOrder(fullBody, getPublicFrontendDomainUrl());
-      }
+      const result = await placeUserOrder(checkoutBody, getPublicFrontendDomainUrl());
 
       if (!result.ok) {
         addToast("Order failed", result.message || "Could not place order.", "error");
@@ -337,8 +406,6 @@ function CheckoutReviewPage() {
   }
 
   const orderMode = fulfillment?.orderMode || requestPayload?.orderMode || "delivery";
-  const paymentMethod =
-    fulfillment?.paymentMethod || requestPayload?.paymentMethod || "cod";
   const customerName =
     customer?.name || requestPayload?.customerName || customerUser?.name || "Guest";
   const customerPhone =
@@ -347,6 +414,8 @@ function CheckoutReviewPage() {
     customerUser?.phone ||
     "—";
   const customerEmail = customer?.email || customerUser?.email || "—";
+  const selectedMethodLabel =
+    availableMethods.find((m) => m?.key === paymentMethod)?.label || paymentMethod;
 
   return (
     <div className="min-h-screen bg-[#FFF9EF] text-[#191919]">
@@ -414,17 +483,15 @@ function CheckoutReviewPage() {
                 <p className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold capitalize">
                   {orderMode === "pickup" ? (
                     <ShoppingBag className="h-3.5 w-3.5" />
+                  ) : orderMode === "dine_in" ? (
+                    <Store className="h-3.5 w-3.5" />
                   ) : (
                     <Bike className="h-3.5 w-3.5" />
                   )}
-                  {orderMode}
+                  {String(orderMode).replace(/_/g, " ")}
                 </p>
               </div>
               <div className="rounded-2xl bg-[#FAF6F0] px-3 py-2.5">
-                <p className="text-[11px] font-semibold text-[#777]">Payment</p>
-                <p className="mt-1 text-sm font-bold uppercase">{paymentMethod}</p>
-              </div>
-              <div className="rounded-2xl bg-[#FAF6F0] px-3 py-2.5 sm:col-span-2">
                 <p className="text-[11px] font-semibold text-[#777]">Branch</p>
                 <p className="mt-1 text-sm font-bold">
                   {branch?.name || requestPayload?.branchName || "—"}
@@ -432,7 +499,9 @@ function CheckoutReviewPage() {
                 <p className="mt-0.5 text-xs text-[#777]">{branch?.address || ""}</p>
               </div>
               <div className="rounded-2xl bg-[#FAF6F0] px-3 py-2.5 sm:col-span-2">
-                <p className="text-[11px] font-semibold text-[#777]">Your location</p>
+                <p className="text-[11px] font-semibold text-[#777]">
+                  {orderMode === "delivery" ? "Delivery location" : "Your location"}
+                </p>
                 <p className="mt-1 text-sm font-bold leading-snug">
                   {isResolvingAddress
                     ? "Resolving address from map pin..."
@@ -462,43 +531,127 @@ function CheckoutReviewPage() {
           </div>
 
           <div className="rounded-3xl border border-[#EEE7DC] bg-white p-5 shadow-sm">
+            <div className="mb-3 flex items-center gap-2">
+              <Wallet className="h-4 w-4 text-[#E51B23]" />
+              <h2 className="text-sm font-black uppercase tracking-wider">Payment</h2>
+            </div>
+            <p className="mb-4 text-xs text-[#777]">
+              Choose how you want to pay. Then pick a method before placing the order.
+            </p>
+
+            {paymentOptions.length ? (
+              <div className="space-y-4">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {paymentOptions.map((opt) => {
+                    const active = paymentType === opt.type;
+                    return (
+                      <button
+                        key={opt.type || opt.label}
+                        type="button"
+                        onClick={() => {
+                          setPaymentType(opt.type);
+                          const first = Array.isArray(opt.methods) ? opt.methods[0]?.key : "";
+                          setPaymentMethod(first || "");
+                        }}
+                        className={`rounded-2xl border px-4 py-3 text-left transition ${
+                          active
+                            ? "border-[#E51B23] bg-[#FFF1F1] shadow-sm"
+                            : "border-[#E9E2D8] bg-[#FAF6F0] hover:border-[#E51B23]/40"
+                        }`}
+                      >
+                        <p className="text-sm font-black text-[#191919]">{opt.label || opt.type}</p>
+                        {opt.description ? (
+                          <p className="mt-1 text-[11px] leading-snug text-[#777]">
+                            {opt.description}
+                          </p>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {availableMethods.length ? (
+                  <div>
+                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#777]">
+                      {selectedPaymentGroup?.label || "Method"}
+                    </p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {availableMethods.map((method) => {
+                        const active = paymentMethod === method.key;
+                        return (
+                          <button
+                            key={method.key}
+                            type="button"
+                            onClick={() => setPaymentMethod(method.key)}
+                            className={`rounded-xl border px-3 py-2.5 text-left text-sm font-bold transition ${
+                              active
+                                ? "border-[#E51B23] bg-[#E51B23] text-white"
+                                : "border-[#E9E2D8] bg-white text-[#191919] hover:border-[#E51B23]/50"
+                            }`}
+                          >
+                            {method.label || method.key}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+                Payment options were not returned by checkout. Refresh checkout or try again.
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-3xl border border-[#EEE7DC] bg-white p-5 shadow-sm">
             <h2 className="mb-3 text-sm font-black uppercase tracking-wider">Order items</h2>
             <div className="space-y-3">
               {items.length ? (
-                items.map((item, index) => (
-                  <div
-                    key={`${item.productId || item.name}-${index}`}
-                    className="flex gap-3 rounded-2xl border border-[#F0EBE3] bg-[#FFFCF7] p-3"
-                  >
-                    {item.image ? (
-                      <img
-                        src={item.image}
-                        alt={item.name || "Item"}
-                        className="h-16 w-16 rounded-xl object-cover"
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-[#F7F1E7] text-[#E51B23]">
-                        <ShoppingBag className="h-5 w-5" />
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-bold">{item.name}</p>
-                      <p className="text-[11px] text-[#777]">
-                        Qty {item.quantity || 1}
-                        {item.variant?.name ? ` · ${item.variant.name}` : ""}
-                      </p>
-                      {(item.addons || []).length ? (
-                        <p className="mt-0.5 text-[11px] text-[#E51B23]">
-                          + {(item.addons || []).map((a) => a.name).filter(Boolean).join(", ")}
+                items.map((item, index) => {
+                  const addonLine = formatModifierLine(item.addons);
+                  const extraLine = formatModifierLine(item.extras);
+                  return (
+                    <div
+                      key={`${item.productId || item.name}-${index}`}
+                      className="flex gap-3 rounded-2xl border border-[#F0EBE3] bg-[#FFFCF7] p-3"
+                    >
+                      {item.image ? (
+                        <img
+                          src={item.image}
+                          alt={item.name || "Item"}
+                          className="h-16 w-16 rounded-xl object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-[#F7F1E7] text-[#E51B23]">
+                          <ShoppingBag className="h-5 w-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-bold">{item.name}</p>
+                        <p className="text-[11px] text-[#777]">
+                          Qty {item.quantity || 1}
+                          {item.variant?.name ? ` · ${item.variant.name}` : ""}
                         </p>
-                      ) : null}
+                        {addonLine ? (
+                          <p className="mt-0.5 text-[11px] text-[#E51B23]">+ {addonLine}</p>
+                        ) : null}
+                        {extraLine ? (
+                          <p className="mt-0.5 text-[11px] text-[#777]">Extras: {extraLine}</p>
+                        ) : null}
+                        {item.notes ? (
+                          <p className="mt-0.5 truncate text-[11px] italic text-[#999]">
+                            &ldquo;{item.notes}&rdquo;
+                          </p>
+                        ) : null}
+                      </div>
+                      <p className="text-sm font-black text-[#191919]">
+                        {money(formatPrice, item.lineTotal ?? item.totalPrice ?? item.unitPrice)}
+                      </p>
                     </div>
-                    <p className="text-sm font-black text-[#191919]">
-                      {money(formatPrice, item.lineTotal ?? item.totalPrice ?? item.unitPrice)}
-                    </p>
-                  </div>
-                ))
+                  );
+                })
               ) : (
                 <p className="text-sm text-[#777]">No items in checkout response yet.</p>
               )}
@@ -549,11 +702,26 @@ function CheckoutReviewPage() {
               </div>
             </div>
 
+            {canPlaceOrder ? (
+              <p className="mt-4 rounded-xl bg-[#FAF6F0] px-3 py-2 text-[11px] font-semibold text-[#555]">
+                Paying via{" "}
+                <span className="text-[#191919]">
+                  {selectedPaymentGroup?.label || paymentType}
+                </span>
+                {" · "}
+                <span className="text-[#191919]">{selectedMethodLabel}</span>
+              </p>
+            ) : (
+              <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                Select payment type and method to continue.
+              </p>
+            )}
+
             <button
               type="button"
               onClick={() => void handlePlaceOrderClick()}
-              disabled={isRefreshing || isPlacingOrder}
-              className="mt-5 flex w-full items-center justify-center gap-2 rounded-full bg-[#E51B23] px-5 py-3.5 text-sm font-extrabold text-white shadow-glow-red disabled:opacity-60"
+              disabled={isRefreshing || isPlacingOrder || !canPlaceOrder}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-full bg-[#E51B23] px-5 py-3.5 text-sm font-extrabold text-white shadow-glow-red disabled:opacity-60"
             >
               {isPlacingOrder ? (
                 <>

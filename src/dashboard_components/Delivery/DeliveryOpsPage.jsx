@@ -378,10 +378,30 @@ const DeliveryOpsPage = () => {
         addToastRef.current?.('GPS', message, 'error');
       }
     },
-    onLocation: (_fix, tracking) => {
-      if (!tracking || !trackOrderId) return;
-      if (tracking.orderId && tracking.orderId !== trackOrderId) return;
-      setTrackSnapshot(tracking);
+    onLocation: (fix, tracking) => {
+      if (!trackOrderId) return;
+      if (tracking) {
+        if (tracking.orderId && tracking.orderId !== trackOrderId) return;
+        setTrackSnapshot(tracking);
+        return;
+      }
+      // Local GPS fix while socket path has no tracking snapshot yet.
+      if (!fix) return;
+      setTrackSnapshot((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          riderLocation: {
+            ...(prev.riderLocation || {}),
+            latitude: fix.latitude,
+            longitude: fix.longitude,
+            heading: fix.heading,
+            speed: fix.speed,
+            accuracy: fix.accuracy,
+            updatedAt: new Date().toISOString()
+          }
+        };
+      });
     }
   });
 
@@ -408,15 +428,27 @@ const DeliveryOpsPage = () => {
           orderNumber: order.orderNumber,
           assignedRiderId: order.assignedRiderId,
           assignedRiderName: order.assignedRiderName,
+          assignedRiderImage: order.assignedRiderImage,
+          customerName: order.customerName || '',
+          customerGender: order.customerGender || order.customer?.gender || '',
+          customerImage:
+            order.customerImage ||
+            order.customer?.profilePitcher ||
+            order.customer?.profilePicture ||
+            '',
+          branchName: order.branchName || '',
+          branchImage: order.branchImage || order.branch?.image || order.branch?.logo || '',
           destination: {
             latitude: order.latitude,
             longitude: order.longitude,
-            address: order.customerAddress || order.deliveryAddress
+            address: order.customerAddress || order.deliveryAddress,
+            name: order.customerName || ''
           },
           pickup: {
             latitude: order.pickupLatitude,
             longitude: order.pickupLongitude,
-            label: order.branchName
+            label: order.branchName,
+            image: order.branchImage || order.branch?.image || order.branch?.logo || ''
           },
           riderLocation: order.riderLocation,
           route: order.deliveryRoute
@@ -431,6 +463,8 @@ const DeliveryOpsPage = () => {
   useEffect(() => {
     if (!trackOrderId) return undefined;
     let cancelled = false;
+    let timer = null;
+
     const refresh = async () => {
       const result = await getOrderTracking({
         orderId: trackOrderId,
@@ -440,15 +474,26 @@ const DeliveryOpsPage = () => {
         setTrackSnapshot(result.tracking);
       }
     };
-    const id = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void refresh();
-    }, 20000);
+
+    const schedule = () => {
+      if (cancelled) return;
+      // Socket publishing live → light safety poll. Otherwise faster HTTP fallback.
+      const delay = socketConnected ? 60000 : 15000;
+      timer = window.setTimeout(async () => {
+        if (cancelled) return;
+        if (document.visibilityState !== 'hidden') {
+          await refresh();
+        }
+        schedule();
+      }, delay);
+    };
+
+    schedule();
     return () => {
       cancelled = true;
-      window.clearInterval(id);
+      if (timer) window.clearTimeout(timer);
     };
-  }, [trackOrderId]);
+  }, [trackOrderId, socketConnected]);
 
   const runAction = async (orderId, fn, title) => {
     if (!orderId || busyId) return;
@@ -923,7 +968,47 @@ const DeliveryOpsPage = () => {
                 Loading map…
               </div>
             ) : (
-              <DeliveryTrackingMap tracking={trackSnapshot} height={320} dark followRider />
+              <DeliveryTrackingMap
+                tracking={trackSnapshot}
+                height={320}
+                dark
+                followRider
+                riderImage={
+                  trackSnapshot?.assignedRiderImage ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.assignedRiderImage ||
+                  ''
+                }
+                riderGender={
+                  trackSnapshot?.riderGender ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.assignedRiderGender ||
+                  ''
+                }
+                customerName={
+                  trackSnapshot?.customerName ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.customerName ||
+                  'Customer'
+                }
+                customerGender={
+                  trackSnapshot?.customerGender ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.customerGender ||
+                  ''
+                }
+                customerImage={
+                  trackSnapshot?.customerImage ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.customerImage ||
+                  ''
+                }
+                branchName={
+                  trackSnapshot?.branchName ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.branchName ||
+                  'Restaurant'
+                }
+                branchImage={
+                  trackSnapshot?.branchImage ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.branchImage ||
+                  ''
+                }
+              />
             )}
           </div>
         </div>

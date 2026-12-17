@@ -163,16 +163,28 @@ function seedTrackingFromOrder(order) {
     orderNumber: order.orderNumber,
     assignedRiderId: order.assignedRiderId,
     assignedRiderName: order.assignedRiderName,
+    assignedRiderImage: order.assignedRiderImage,
+    customerName: order.customerName || order.customer?.name || '',
+    customerGender: order.customer?.gender || order.customerGender || '',
+    customerImage:
+      order.customer?.profilePitcher ||
+      order.customer?.profilePicture ||
+      order.customerImage ||
+      '',
+    branchName: order.branchName || '',
+    branchImage: order.branchImage || order.branch?.image || order.branch?.logo || '',
     destination: {
       latitude: order.latitude,
       longitude: order.longitude,
       address: order.deliveryAddress || order.customerAddress || order.selectedArea,
-      selectedArea: order.selectedArea
+      selectedArea: order.selectedArea,
+      name: order.customerName || order.customer?.name || ''
     },
     pickup: {
       latitude: order.pickupLatitude,
       longitude: order.pickupLongitude,
-      label: order.branchName || 'Restaurant'
+      label: order.branchName || 'Restaurant',
+      image: order.branchImage || order.branch?.image || order.branch?.logo || ''
     },
     riderLocation: order.riderLocation,
     route: order.deliveryRoute
@@ -212,66 +224,113 @@ function CustomerOrderTrackView({
 
     let cancelled = false;
     let disconnectSocket = null;
-    let unsubscribe = null;
+    let subscription = null;
+    let pollTimer = null;
+    let socketSubscribed = false;
+    let lastSocketUpdateAt = 0;
 
-    const load = async () => {
-      setTrackingLoading(true);
+    const refreshHttp = async () => {
       const result = await getUserOrderTracking({
         orderId,
         frontendDomainUrl: getPublicFrontendDomainUrl()
       });
-      if (cancelled) return;
-      setTrackingLoading(false);
-      if (result.ok && result.tracking) {
+      if (!cancelled && result.ok && result.tracking) {
         setTracking(result.tracking);
       }
+      return result;
+    };
+
+    const schedulePoll = () => {
+      if (cancelled) return;
+      // Socket live + subscribed → light safety net only (~60s).
+      // Otherwise poll more often (~15s) until socket recovers.
+      const live = socketSubscribed && Date.now() - lastSocketUpdateAt < 45000;
+      const delay = live ? 60000 : 15000;
+      pollTimer = window.setTimeout(async () => {
+        if (cancelled) return;
+        if (document.visibilityState !== 'hidden') {
+          const stillLive =
+            socketSubscribed && Date.now() - lastSocketUpdateAt < 45000;
+          // Skip HTTP while socket is actively delivering updates.
+          if (!stillLive) {
+            await refreshHttp();
+          } else if (Date.now() - lastSocketUpdateAt > 50000) {
+            await refreshHttp();
+          }
+        }
+        schedulePoll();
+      }, delay);
+    };
+
+    const load = async () => {
+      setTrackingLoading(true);
+      const result = await refreshHttp();
+      if (cancelled) return;
+      setTrackingLoading(false);
 
       const connection = await connectDeliveryTrackingSocket({
         role: 'customer',
         frontendDomainUrl: getPublicFrontendDomainUrl(),
         onConnectionChange: (state) => {
-          if (!cancelled) setSocketLive(Boolean(state?.connected));
+          if (cancelled) return;
+          const live = Boolean(state?.connected && state?.ready !== false);
+          setSocketLive(live);
+          if (!live) socketSubscribed = false;
         }
       });
       if (cancelled) {
         connection?.disconnect();
         return;
       }
-      if (!connection) return;
+      if (!connection) {
+        setSocketLive(false);
+        return;
+      }
 
       disconnectSocket = () => connection.disconnect();
-      unsubscribe = subscribeOrderTracking(connection, {
+      subscription = subscribeOrderTracking(connection, {
         orderId,
-        socketHints: result.tracking?.socket,
+        socketHints: result?.tracking?.socket,
+        onSubscribeResult: (ack) => {
+          if (cancelled) return;
+          socketSubscribed = ack?.success === true;
+          setSocketLive(socketSubscribed);
+          if (ack?.tracking) {
+            lastSocketUpdateAt = Date.now();
+            setTracking(normalizeTracking(ack) || normalizeTracking(ack.tracking) || ack.tracking);
+          }
+        },
         onUpdate: (next) => {
-          if (!cancelled) setTracking(next);
+          if (cancelled) return;
+          lastSocketUpdateAt = Date.now();
+          socketSubscribed = true;
+          setSocketLive(true);
+          setTracking(next);
         },
         onEnded: (detail) => {
           if (cancelled) return;
+          socketSubscribed = false;
           if (detail?.tracking) setTracking({ ...detail.tracking, active: false });
           else setTracking((prev) => (prev ? { ...prev, active: false } : prev));
           setSocketLive(false);
         }
       });
+
+      const ok = await subscription?.whenSubscribed;
+      if (!cancelled) {
+        socketSubscribed = ok === true;
+        setSocketLive(ok === true);
+      }
     };
 
     void load();
-
-    const pollId = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void getUserOrderTracking({
-        orderId,
-        frontendDomainUrl: getPublicFrontendDomainUrl()
-      }).then((result) => {
-        if (!cancelled && result.ok && result.tracking) setTracking(result.tracking);
-      });
-    }, 30000);
+    schedulePoll();
 
     return () => {
       cancelled = true;
-      window.clearInterval(pollId);
+      if (pollTimer) window.clearTimeout(pollTimer);
       try {
-        unsubscribe?.();
+        subscription?.unsubscribe?.();
       } catch {
         // ignore
       }
@@ -449,6 +508,35 @@ function CustomerOrderTrackView({
                   height={280}
                   followRider
                   className="shadow-sm"
+                  riderImage={
+                    riderImage ||
+                    rider?.profilePitcher ||
+                    rider?.profilePicture ||
+                    ''
+                  }
+                  riderGender={rider?.gender || order?.assignedRiderGender || ''}
+                  customerName={
+                    order?.customerName ||
+                    order?.customer?.name ||
+                    order?.customer?.fullName ||
+                    'You'
+                  }
+                  customerGender={
+                    order?.customer?.gender || order?.customerGender || ''
+                  }
+                  customerImage={
+                    order?.customer?.profilePitcher ||
+                    order?.customer?.profilePicture ||
+                    order?.customerImage ||
+                    ''
+                  }
+                  branchName={order?.branchName || tracking?.pickup?.label || ''}
+                  branchImage={
+                    order?.branchImage ||
+                    order?.branch?.image ||
+                    order?.branch?.logo ||
+                    ''
+                  }
                 />
               )}
               {tracking?.navigation?.googleMaps ? (

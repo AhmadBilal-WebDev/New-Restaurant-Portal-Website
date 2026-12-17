@@ -32,35 +32,22 @@ function apiMessage(data, fallback) {
   return textValue(record, ["message", "error", "msg"]) || fallback;
 }
 
-function normalizePaymentMethod(method) {
-  const value = String(method || "cod")
+/** Keep API method keys as-is (cash, card_swipe, jazzcash, easypaisa, card, wallet, other). */
+function normalizeOrderPaymentMethod(method) {
+  return String(method || "")
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, "_");
-  if (
-    value === "cod" ||
-    value === "cash" ||
-    value === "cash_on_delivery" ||
-    value === "cashondelivery"
-  ) {
-    return "cod";
-  }
-  if (value === "card" || value === "card_on_delivery" || value === "pos") {
-    return "card";
-  }
-  if (
-    value === "wallet" ||
-    value === "apple_pay" ||
-    value === "online_wallet" ||
-    value === "jazzcash" ||
-    value === "easypaisa" ||
-    value === "jazz_cash" ||
-    value === "easy_paisa"
-  ) {
-    return "wallet";
-  }
-  if (value === "other") return "other";
-  return "cod";
+}
+
+function normalizePaymentType(type) {
+  const value = String(type || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  if (value === "online" || value === "pay_first" || value === "prepaid") return "online";
+  if (value === "cod" || value === "cash" || value === "pay_on_delivery") return "cod";
+  return value;
 }
 
 function withQuery(path, frontendDomainUrl) {
@@ -182,6 +169,8 @@ function mapOrder(row) {
         textValue(product, ["image", "imageUrl", "photo"]),
       variant: asRecord(line.variant),
       addons: Array.isArray(line.addons) ? line.addons : [],
+      extras: Array.isArray(line.extras) ? line.extras : [],
+      notes: textValue(line, ["notes", "specialInstructions"]),
       lineTotal: numberValue(line, ["lineTotal", "totalPrice"], price * quantity)
     };
   });
@@ -212,7 +201,10 @@ function mapOrder(row) {
     tax: numberValue(item, ["taxTotal", "tax"], 0),
     currency: textValue(item, ["currency"]) || "PKR",
     orderMode: textValue(item, ["orderMode", "fulfillmentType"]) || "delivery",
-    paymentMethod: textValue(item, ["paymentMethod"]) || "cod",
+    paymentType: textValue(item, ["paymentType"]) || "",
+    paymentMethod: textValue(item, ["paymentMethod"]) || "",
+    paymentStatus: textValue(item, ["paymentStatus"]) || "",
+    payFirst: item.payFirst === true,
     deliveryAddress: textValue(item, ["deliveryAddress", "address", "customerAddress"]),
     selectedArea: textValue(item, ["selectedArea"]),
     customerName: textValue(item, ["customerName", "name"]),
@@ -252,13 +244,34 @@ function buildPlaceOrderItems(items = []) {
         textValue(item, ["variantId"]) ||
         textValue(asRecord(item.variant), ["variantId", "id", "_id"]);
 
-      const addons = (Array.isArray(item.addons) ? item.addons : item.selectedAddons || [])
+      const modifiers = [
+        ...(Array.isArray(item.addons) ? item.addons : []),
+        ...(Array.isArray(item.selectedAddons) ? item.selectedAddons : [])
+      ];
+      const addons = modifiers
+        .filter((row) => !asRecord(row)?.isExtra)
         .map((addon) => {
           const row = asRecord(addon) || {};
           const addonId = textValue(row, ["addonId", "id", "_id"]);
           if (!addonId) return null;
           return {
             addonId,
+            quantity: Math.max(1, numberValue(row, ["quantity"], 1))
+          };
+        })
+        .filter(Boolean);
+
+      const extras = [
+        ...(Array.isArray(item.extras) ? item.extras : []),
+        ...(Array.isArray(item.selectedExtras) ? item.selectedExtras : []),
+        ...modifiers.filter((row) => asRecord(row)?.isExtra === true)
+      ]
+        .map((extra) => {
+          const row = asRecord(extra) || {};
+          const extraId = textValue(row, ["extraId", "id", "_id"]);
+          if (!extraId) return null;
+          return {
+            extraId,
             quantity: Math.max(1, numberValue(row, ["quantity"], 1))
           };
         })
@@ -271,21 +284,25 @@ function buildPlaceOrderItems(items = []) {
       };
       if (variantId) payload.variantId = variantId;
       if (addons.length) payload.addons = addons;
+      if (extras.length) payload.extras = extras;
       return payload;
     })
     .filter(Boolean);
 }
 
 /**
- * Build place-order body.
- * Prefer useCheckout:true when checkout was prepared; else full items payload.
+ * Build place-order body for POST /api/restaurant/user/orders.
+ * Prepared checkout path:
+ * { frontendDomainUrl, useCheckout: true, paymentType, paymentMethod }
  */
 function buildPlaceOrderPayload({
   checkoutResponse = null,
   requestPayload = null,
   items = [],
   useCheckout = true,
-  frontendDomainUrl = getPublicFrontendDomainUrl()
+  frontendDomainUrl = getPublicFrontendDomainUrl(),
+  paymentType = "",
+  paymentMethod = ""
 } = {}) {
   const checkout = asRecord(checkoutResponse) || {};
   const prepared =
@@ -293,32 +310,46 @@ function buildPlaceOrderPayload({
     checkout.checkout?.isReady === true ||
     checkout.cart?.checkout?.isReady === true;
 
+  const fromApi =
+    asRecord(checkout.placeOrderPayload) || asRecord(checkout.testPlaceOrderBody) || {};
+  const resolvedType =
+    normalizePaymentType(paymentType) ||
+    normalizePaymentType(fromApi.paymentType) ||
+    "cod";
+  const resolvedMethod =
+    normalizeOrderPaymentMethod(paymentMethod) ||
+    normalizeOrderPaymentMethod(fromApi.paymentMethod) ||
+    (resolvedType === "cod" ? "cash" : "");
+
   if (useCheckout && prepared) {
-    const fromApi = asRecord(checkout.placeOrderPayload) || asRecord(checkout.testPlaceOrderBody);
     return {
-      useCheckout: true,
       frontendDomainUrl: String(
-        fromApi?.frontendDomainUrl || frontendDomainUrl || ""
-      ).trim()
+        fromApi.frontendDomainUrl || frontendDomainUrl || ""
+      ).trim(),
+      useCheckout: true,
+      paymentType: resolvedType,
+      paymentMethod: resolvedMethod
     };
   }
 
   const req = asRecord(requestPayload) || {};
-  const sourceItems =
-    items.length
-      ? items
-      : Array.isArray(checkout.items)
-        ? checkout.items
-        : Array.isArray(checkout.checkout?.items)
-          ? checkout.checkout.items
-          : Array.isArray(checkout.cart?.items)
-            ? checkout.cart.items
-            : [];
+  const sourceItems = items.length
+    ? items
+    : Array.isArray(checkout.items)
+      ? checkout.items
+      : Array.isArray(checkout.checkout?.items)
+        ? checkout.checkout.items
+        : Array.isArray(checkout.cart?.items)
+          ? checkout.cart.items
+          : [];
 
   return {
+    frontendDomainUrl: String(frontendDomainUrl || "").trim(),
     branchId: textValue(req, ["branchId"]) || textValue(checkout.branch, ["id"]),
     branchName: textValue(req, ["branchName"]) || textValue(checkout.branch, ["name"]),
-    latitude: textValue(req, ["latitude"]) || textValue(checkout.fulfillment?.customerLocation, ["latitude"]),
+    latitude:
+      textValue(req, ["latitude"]) ||
+      textValue(checkout.fulfillment?.customerLocation, ["latitude"]),
     longitude:
       textValue(req, ["longitude"]) ||
       textValue(checkout.fulfillment?.customerLocation, ["longitude"]),
@@ -331,27 +362,34 @@ function buildPlaceOrderPayload({
     deliveryAddress:
       textValue(req, ["deliveryAddress"]) ||
       textValue(checkout.fulfillment, ["deliveryAddress"]),
-    paymentMethod: normalizePaymentMethod(
-      textValue(req, ["paymentMethod"]) ||
-        textValue(checkout.fulfillment, ["paymentMethod"]) ||
-        "cod"
+    paymentType: resolvedType,
+    paymentMethod: resolvedMethod,
+    deliveryFee: numberValue(
+      req,
+      ["deliveryFee"],
+      numberValue(checkout.priceSummary, ["deliveryFee"], 0)
     ),
-    deliveryFee: numberValue(req, ["deliveryFee"], numberValue(checkout.priceSummary, ["deliveryFee"], 0)),
     notes: textValue(req, ["notes"]) || textValue(checkout.fulfillment, ["notes"]),
-    items: buildPlaceOrderItems(sourceItems),
-    frontendDomainUrl: String(frontendDomainUrl || "").trim()
+    items: buildPlaceOrderItems(sourceItems)
   };
 }
 
 async function placeUserOrder(payload, frontendDomainUrl = getPublicFrontendDomainUrl()) {
   const body = payload || {};
-  return ordersFetch({
+  const result = await ordersFetch({
     path: "/api/restaurant/user/orders",
     method: "POST",
     body,
     frontendDomainUrl: body.frontendDomainUrl || frontendDomainUrl,
     requireAuth: true
   });
+  const record = asRecord(result.data) || {};
+  return {
+    ...result,
+    cartCleared: record.cartCleared === true,
+    payment: asRecord(record.payment),
+    placedFrom: textValue(record, ["placedFrom"]) || ""
+  };
 }
 
 async function getUserOrders(frontendDomainUrl = getPublicFrontendDomainUrl()) {

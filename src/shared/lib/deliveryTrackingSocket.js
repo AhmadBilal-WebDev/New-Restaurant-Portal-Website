@@ -40,7 +40,15 @@ function resolveSocketUrl(socketUrl) {
   return socketUrl;
 }
 
+/**
+ * Backend base URL ONLY (e.g. http://localhost:5000) — never the Next.js origin.
+ */
 async function fetchSocketConfig() {
+  const envUrl =
+    typeof process.env.NEXT_PUBLIC_SOCKET_URL === "string"
+      ? process.env.NEXT_PUBLIC_SOCKET_URL.trim().replace(/\/$/, "")
+      : "";
+
   try {
     const response = await fetch("/api/restaurant/realtime/config", {
       method: "GET",
@@ -49,20 +57,16 @@ async function fetchSocketConfig() {
     });
     const data = await response.json().catch(() => null);
     const socketUrl =
-      (typeof data?.socketUrl === "string" && data.socketUrl.trim()) ||
-      (typeof process.env.NEXT_PUBLIC_SOCKET_URL === "string"
-        ? process.env.NEXT_PUBLIC_SOCKET_URL.trim()
-        : "");
+      (typeof data?.socketUrl === "string" && data.socketUrl.trim()) || envUrl;
     return {
-      socketUrl: socketUrl.replace(/\/$/, ""),
-      path: typeof data?.path === "string" && data.path.trim() ? data.path.trim() : "/socket.io"
+      socketUrl: String(socketUrl || "").replace(/\/$/, ""),
+      path:
+        typeof data?.path === "string" && data.path.trim()
+          ? data.path.trim()
+          : "/socket.io"
     };
   } catch {
-    const fallback =
-      typeof process.env.NEXT_PUBLIC_SOCKET_URL === "string"
-        ? process.env.NEXT_PUBLIC_SOCKET_URL.trim().replace(/\/$/, "")
-        : "";
-    return { socketUrl: fallback, path: "/socket.io" };
+    return { socketUrl: envUrl, path: "/socket.io" };
   }
 }
 
@@ -89,9 +93,56 @@ function emitBrowserTrackingEnded(detail) {
   );
 }
 
+function waitForSocketReady(socket, timeoutMs = 12000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ready, reason = "") => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ ready: Boolean(ready), reason });
+    };
+
+    const onReady = (payload) => {
+      const row = asRecord(payload) || {};
+      if (row.success === false) {
+        finish(false, textValue(row, ["message", "error", "reason"]) || "not-ready");
+        return;
+      }
+      finish(true, "socket:ready");
+    };
+
+    const onConnectError = (error) => {
+      finish(false, error?.message || "connect_error");
+    };
+
+    const timer = window.setTimeout(() => {
+      // Compat: some backends never emit socket:ready — proceed if already connected.
+      if (socket.connected) finish(true, "connect-without-ready");
+      else finish(false, "ready-timeout");
+    }, timeoutMs);
+
+    function cleanup() {
+      window.clearTimeout(timer);
+      socket.off("socket:ready", onReady);
+      socket.off("connect_error", onConnectError);
+    }
+
+    socket.on("socket:ready", onReady);
+    socket.on("connect_error", onConnectError);
+    if (socket.connected) {
+      // Ready may already have been emitted before listeners — short grace then accept connect.
+      window.setTimeout(() => {
+        if (!settled && socket.connected) finish(true, "already-connected");
+      }, 250);
+    }
+  });
+}
+
 /**
  * Connect a Socket.IO client for delivery tracking.
  * role: "customer" | "rider" | "staff" | "owner"
+ * Resolves after socket:ready (or connect fallback).
  */
 async function connectDeliveryTrackingSocket({
   role = "customer",
@@ -110,19 +161,23 @@ async function connectDeliveryTrackingSocket({
       : getFrontendDomainUrl());
 
   if (!authToken) {
-    onConnectionChange?.({ connected: false, reason: "no-token" });
+    onConnectionChange?.({ connected: false, ready: false, reason: "no-token" });
     return null;
   }
 
   const { socketUrl, path } = await fetchSocketConfig();
   const resolvedUrl = resolveSocketUrl(socketUrl);
   if (!resolvedUrl) {
-    onConnectionChange?.({ connected: false, reason: "no-socket-url" });
+    onConnectionChange?.({
+      connected: false,
+      ready: false,
+      reason: "no-socket-url"
+    });
     return null;
   }
 
   const socket = io(resolvedUrl, {
-    path,
+    path: path || "/socket.io",
     transports: ["websocket", "polling"],
     auth: {
       token: authToken,
@@ -135,31 +190,64 @@ async function connectDeliveryTrackingSocket({
       token: authToken,
       role: resolvedRole
     },
+    autoConnect: true,
     reconnection: true,
-    reconnectionAttempts: Infinity,
-    reconnectionDelay: 1500,
+    reconnectionAttempts: 20,
+    reconnectionDelay: 1000,
     reconnectionDelayMax: 8000,
     timeout: 12000
   });
 
+  let ready = false;
+
   socket.on("connect", () => {
-    onConnectionChange?.({ connected: true, id: socket.id });
+    onConnectionChange?.({
+      connected: true,
+      ready,
+      id: socket.id
+    });
   });
   socket.on("disconnect", (reason) => {
-    onConnectionChange?.({ connected: false, reason });
+    ready = false;
+    onConnectionChange?.({ connected: false, ready: false, reason });
   });
   socket.on("connect_error", (error) => {
+    ready = false;
     onConnectionChange?.({
       connected: false,
+      ready: false,
       reason: error?.message || "connect_error"
     });
   });
+
+  const readyState = await waitForSocketReady(socket);
+  ready = readyState.ready;
+  onConnectionChange?.({
+    connected: Boolean(socket.connected),
+    ready,
+    reason: readyState.reason,
+    id: socket.id
+  });
+
+  if (!ready) {
+    try {
+      socket.removeAllListeners();
+      socket.disconnect();
+    } catch {
+      // ignore
+    }
+    return null;
+  }
 
   return {
     socket,
     frontendDomainUrl: domain,
     role: resolvedRole,
     token: authToken,
+    ready: true,
+    isConnected() {
+      return Boolean(socket.connected);
+    },
     disconnect() {
       try {
         socket.removeAllListeners();
@@ -174,9 +262,12 @@ async function connectDeliveryTrackingSocket({
 function defaultSocketEvents(hints) {
   const row = asRecord(hints) || {};
   return {
-    subscribeEvent: textValue(row, ["subscribeEvent"]) || "delivery:tracking:subscribe",
+    subscribeEvent:
+      textValue(row, ["subscribeEvent"]) || "delivery:tracking:subscribe",
     unsubscribeEvent:
       textValue(row, ["unsubscribeEvent"]) || "delivery:tracking:unsubscribe",
+    subscribedEvent:
+      textValue(row, ["subscribedEvent"]) || "delivery:tracking:subscribed",
     locationEvent: textValue(row, ["locationEvent"]) || "delivery:location",
     updateEvent: textValue(row, ["updateEvent"]) || "delivery:tracking",
     endedEvent: textValue(row, ["endedEvent"]) || "delivery:tracking:ended",
@@ -184,17 +275,35 @@ function defaultSocketEvents(hints) {
   };
 }
 
+function extractTrackingFromSocketPayload(raw) {
+  const row = asRecord(raw) || {};
+  // payload.type: tracking_snapshot | location_update | tracking_started ...
+  if (asRecord(row.tracking)) return normalizeTracking(row);
+  return normalizeTracking(raw);
+}
+
 /**
- * Subscribe to live updates for one order. Returns unsubscribe cleanup.
+ * Subscribe to live updates for one order.
+ * Uses ack on delivery:tracking:subscribe. Returns { unsubscribe, subscribed }.
  */
-function subscribeOrderTracking(connection, {
-  orderId,
-  socketHints,
-  onUpdate,
-  onEnded,
-  broadcast = true
-} = {}) {
-  if (!connection?.socket || !orderId) return () => {};
+function subscribeOrderTracking(
+  connection,
+  {
+    orderId,
+    socketHints,
+    onUpdate,
+    onEnded,
+    onSubscribeResult,
+    broadcast = true
+  } = {}
+) {
+  if (!connection?.socket || !orderId) {
+    return {
+      unsubscribe: () => {},
+      subscribed: false,
+      whenSubscribed: Promise.resolve(false)
+    };
+  }
 
   const socket = connection.socket;
   const events = defaultSocketEvents(socketHints);
@@ -207,8 +316,14 @@ function subscribeOrderTracking(connection, {
     role: connection.role
   };
 
+  let subscribed = false;
+  let settleSubscribe = null;
+  const whenSubscribed = new Promise((resolve) => {
+    settleSubscribe = resolve;
+  });
+
   const handleUpdate = (raw) => {
-    const tracking = normalizeTracking(raw);
+    const tracking = extractTrackingFromSocketPayload(raw);
     if (!tracking) return;
     const tid = tracking.orderId || textValue(asRecord(raw), ["orderId"]);
     if (tid && tid !== orderId) return;
@@ -224,59 +339,110 @@ function subscribeOrderTracking(connection, {
       textValue(asRecord(record.tracking), ["orderId", "id"]) ||
       orderId;
     if (tid && tid !== orderId) return;
+    subscribed = false;
     const detail = {
       orderId: tid || orderId,
-      tracking: normalizeTracking(raw),
+      tracking: extractTrackingFromSocketPayload(raw),
       raw: record
     };
     if (broadcast) emitBrowserTrackingEnded(detail);
     onEnded?.(detail);
   };
 
+  const handleSubscribed = (raw) => {
+    const row = asRecord(raw) || {};
+    if (row.success === false) return;
+    subscribed = true;
+    if (row.tracking) handleUpdate(row);
+    onSubscribeResult?.({ success: true, tracking: row.tracking || null, raw: row });
+  };
+
   socket.on(events.updateEvent, handleUpdate);
   socket.on(events.endedEvent, handleEnded);
-  // Some backends reuse delivery:location as broadcast to subscribers
-  socket.on(events.locationEvent, handleUpdate);
+  socket.on(events.subscribedEvent, handleSubscribed);
 
   const emitSubscribe = () => {
+    if (!socket.connected) return;
     try {
-      socket.emit(events.subscribeEvent, payload);
-      if (events.room) socket.emit("join", { room: events.room, ...payload });
+      socket.emit(events.subscribeEvent, payload, (ack) => {
+        const row = asRecord(ack) || {};
+        const ok = row.success !== false && ack !== false;
+        subscribed = ok;
+        if (ok && row.tracking) handleUpdate(row);
+        onSubscribeResult?.({
+          success: ok,
+          tracking: row.tracking || null,
+          raw: row
+        });
+        settleSubscribe?.(ok);
+        settleSubscribe = null;
+      });
     } catch {
-      // ignore
+      subscribed = false;
+      settleSubscribe?.(false);
+      settleSubscribe = null;
+      onSubscribeResult?.({ success: false, tracking: null, raw: null });
     }
   };
 
+  // Checklist: only subscribe after ready/connect.
   if (socket.connected) emitSubscribe();
   socket.on("connect", emitSubscribe);
+  socket.on("socket:ready", emitSubscribe);
 
-  return () => {
-    try {
-      socket.emit(events.unsubscribeEvent, payload);
-    } catch {
-      // ignore
+  // Ack timeout → treat as not subscribed (HTTP fallback stays on).
+  window.setTimeout(() => {
+    if (settleSubscribe) {
+      settleSubscribe(subscribed);
+      settleSubscribe = null;
     }
-    socket.off("connect", emitSubscribe);
-    socket.off(events.updateEvent, handleUpdate);
-    socket.off(events.endedEvent, handleEnded);
-    socket.off(events.locationEvent, handleUpdate);
+  }, 8000);
+
+  return {
+    get subscribed() {
+      return subscribed;
+    },
+    whenSubscribed,
+    unsubscribe() {
+      try {
+        socket.emit(events.unsubscribeEvent, payload);
+      } catch {
+        // ignore
+      }
+      subscribed = false;
+      socket.off("connect", emitSubscribe);
+      socket.off("socket:ready", emitSubscribe);
+      socket.off(events.updateEvent, handleUpdate);
+      socket.off(events.endedEvent, handleEnded);
+      socket.off(events.subscribedEvent, handleSubscribed);
+    }
   };
 }
 
-/** Rider publishes GPS over socket (preferred over HTTP). */
-function emitRiderLocation(connection, {
-  orderId,
-  latitude,
-  longitude,
-  heading,
-  speed,
-  accuracy,
-  socketHints
-} = {}) {
-  if (!connection?.socket?.connected || !orderId) return false;
+/**
+ * Rider publishes GPS over socket (preferred over HTTP).
+ * Honors ack.throttled + retryAfterMs.
+ */
+function emitRiderLocation(
+  connection,
+  {
+    orderId,
+    latitude,
+    longitude,
+    heading,
+    speed,
+    accuracy,
+    socketHints
+  } = {}
+) {
+  if (!connection?.socket?.connected || !orderId) {
+    return Promise.resolve({ ok: false, reason: "not-connected" });
+  }
   const lat = Number(latitude);
   const lng = Number(longitude);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return Promise.resolve({ ok: false, reason: "bad-coords" });
+  }
 
   const events = defaultSocketEvents(socketHints);
   const body = {
@@ -295,12 +461,46 @@ function emitRiderLocation(connection, {
   if (Number.isFinite(s)) body.speed = s;
   if (Number.isFinite(a)) body.accuracy = a;
 
-  try {
-    connection.socket.emit(events.locationEvent, body);
-    return true;
-  } catch {
-    return false;
-  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    try {
+      connection.socket.emit(events.locationEvent, body, (ack) => {
+        const row = asRecord(ack) || {};
+        if (row.throttled === true) {
+          finish({
+            ok: false,
+            throttled: true,
+            retryAfterMs: Number(row.retryAfterMs) || 3000,
+            ack: row
+          });
+          return;
+        }
+        finish({
+          ok: row.success !== false,
+          throttled: false,
+          ack: row,
+          tracking: row.tracking ? normalizeTracking(row) : null
+        });
+      });
+    } catch (error) {
+      finish({
+        ok: false,
+        reason: error instanceof Error ? error.message : "emit-failed"
+      });
+      return;
+    }
+
+    // If backend does not ack, assume emit delivered (socket path).
+    window.setTimeout(() => {
+      finish({ ok: true, assumed: true });
+    }, 2500);
+  });
 }
 
 export {

@@ -109,7 +109,7 @@ function mapClientHints(raw) {
   const row = asRecord(raw) || {};
   return {
     recommendedEmitIntervalMs:
-      numberValue(row, ["recommendedEmitIntervalMs"], 5000) || 5000,
+      numberValue(row, ["recommendedEmitIntervalMs"], 3000) || 3000,
     minMoveMeters: numberValue(row, ["minMoveMeters"], 25) || 25,
     useSocketNotHttp: row.useSocketNotHttp !== false
   };
@@ -152,6 +152,49 @@ function normalizeTracking(payload) {
     orderNumber: textValue(tracking, ["orderNumber"]) || "",
     assignedRiderId: textValue(tracking, ["assignedRiderId", "riderId"]) || "",
     assignedRiderName: textValue(tracking, ["assignedRiderName", "riderName"]) || "",
+    assignedRiderImage:
+      textValue(tracking, [
+        "assignedRiderImage",
+        "riderImage",
+        "riderPhoto",
+        "riderProfilePitcher",
+        "riderProfilePicture",
+        "profilePitcher",
+        "profilePicture"
+      ]) || "",
+    customerName:
+      textValue(tracking, ["customerName", "customerFullName"]) ||
+      textValue(asRecord(tracking.customer), ["name", "fullName", "customerName"]) ||
+      textValue(asRecord(tracking.destination), ["name", "label", "customerName"]) ||
+      "",
+    customerGender:
+      textValue(tracking, ["customerGender", "gender"]) ||
+      textValue(asRecord(tracking.customer), ["gender", "sex"]) ||
+      "",
+    customerImage:
+      textValue(tracking, ["customerImage", "customerPhoto", "customerAvatar"]) ||
+      textValue(asRecord(tracking.customer), [
+        "profilePitcher",
+        "profilePicture",
+        "image",
+        "avatar",
+        "photo"
+      ]) ||
+      "",
+    riderGender:
+      textValue(tracking, ["riderGender", "assignedRiderGender"]) ||
+      textValue(asRecord(tracking.rider), ["gender", "sex"]) ||
+      "",
+    branchName:
+      textValue(tracking, ["branchName", "restaurantName", "storeName"]) ||
+      textValue(asRecord(tracking.branch), ["name", "branchName", "label"]) ||
+      textValue(asRecord(tracking.pickup), ["label", "name"]) ||
+      "",
+    branchImage:
+      textValue(tracking, ["branchImage", "restaurantImage", "storeImage"]) ||
+      textValue(asRecord(tracking.branch), ["image", "logo", "photo"]) ||
+      textValue(asRecord(tracking.pickup), ["image", "logo", "photo"]) ||
+      "",
     destination,
     pickup,
     riderLocation,
@@ -199,7 +242,7 @@ function haversineMeters(a, b) {
   return 2 * R * Math.asin(Math.sqrt(x));
 }
 
-function shouldPublishLocation(prev, next, { minMoveMeters = 25, maxAgeMs = 5000 } = {}) {
+function shouldPublishLocation(prev, next, { minMoveMeters = 25, maxAgeMs = 3000 } = {}) {
   if (!next || !Number.isFinite(Number(next.latitude)) || !Number.isFinite(Number(next.longitude))) {
     return false;
   }

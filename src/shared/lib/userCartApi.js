@@ -214,7 +214,7 @@ function resolveCartLineUnitPrice(item) {
 function resolveCartLineVariantId(item) {
   const product = asRecord(item?.product) || {};
   const fromItem = textValue(item, ["variantId"]);
-  if (fromItem) return fromItem;
+  if (isMongoObjectId(fromItem)) return fromItem;
 
   const selectedBun =
     typeof item?.selectedBun === "string"
@@ -225,79 +225,103 @@ function resolveCartLineVariantId(item) {
           ? textValue(item.selectedVariant, ["name", "size", "title"])
           : "";
 
-  return (
+  const resolved =
     resolveVariantId(product, selectedBun) ||
-    textValue(asRecord(product.selectedVariant), ["id", "variantId", "_id"])
-  );
+    textValue(asRecord(product.selectedVariant), ["id", "variantId", "_id"]);
+  return isMongoObjectId(resolved) ? resolved : "";
+}
+
+/** Collect known extra ObjectIds from the product snapshot on a guest cart line. */
+function collectProductExtraIds(product) {
+  const row = asRecord(product) || {};
+  const lists = [row.extras, row.availableExtras, row.selectedExtras];
+  const ids = new Set();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const id = textValue(asRecord(entry), ["extraId", "id", "_id"]);
+      if (isMongoObjectId(id)) ids.add(id);
+    }
+  }
+  return ids;
 }
 
 /**
- * Build sync payload from localStorage / in-memory guest cart.
- * Shape matches backend merge contract (unitPrice/totalPrice must be > 0 when possible).
+ * Build POST /cart/sync payload from localStorage / in-memory guest cart.
+ * Contract:
+ * {
+ *   frontendDomainUrl, branchId, branchName,
+ *   items: [{ productId, variantId?, quantity, notes, addons:[{addonId,quantity}], extras:[{extraId,quantity}] }]
+ * }
  */
-function buildCartSyncPayload({ cartItems = [], branchId = "", branchName = "" } = {}) {
+function buildCartSyncPayload({
+  cartItems = [],
+  branchId = "",
+  branchName = "",
+  frontendDomainUrl = getPublicFrontendDomainUrl()
+} = {}) {
   const items = (Array.isArray(cartItems) ? cartItems : [])
     .map((item) => {
       const product = asRecord(item?.product) || {};
-      const productId = textValue(product, ["id", "productId"]) || textValue(item, ["productId"]);
-      if (!productId) return null;
+      const productId =
+        textValue(product, ["id", "productId"]) || textValue(item, ["productId"]);
+      if (!isMongoObjectId(productId)) return null;
 
-      const selectedAddons = (Array.isArray(item.selectedAddons) ? item.selectedAddons : [])
-        .map((addon) => {
-          const row = asRecord(addon) || {};
-          const id = textValue(row, ["id", "addonId", "_id"]);
-          const name = textValue(row, ["name", "title"]);
-          if (!id && !name) return null;
-          return {
-            id: id || name,
-            name: name || id,
-            quantity: Math.max(1, numberValue(row, ["quantity", "qty"], 1))
-          };
-        })
-        .filter(Boolean);
+      const knownExtraIds = collectProductExtraIds(product);
+      for (const extra of Array.isArray(item?.selectedExtras) ? item.selectedExtras : []) {
+        const id = textValue(asRecord(extra), ["extraId", "id", "_id"]);
+        if (isMongoObjectId(id)) knownExtraIds.add(id);
+      }
 
-      const quantity = Math.max(1, numberValue(item, ["quantity"], 1));
-      const unitPrice = resolveCartLineUnitPrice(item);
-      const totalFromItem = numberValue(item, ["totalPrice"], 0);
-      const totalPrice = totalFromItem > 0 ? totalFromItem : unitPrice * quantity;
-      const selectedBun =
-        typeof item.selectedBun === "string"
-          ? item.selectedBun
-          : typeof item.selectedVariant === "string"
-            ? item.selectedVariant
-            : asRecord(item.selectedVariant)
-              ? textValue(item.selectedVariant, ["name", "size", "title"])
-              : asRecord(product.selectedVariant)
-                ? textValue(product.selectedVariant, ["name", "size", "title"])
-                : "";
+      const modifiers = [
+        ...(Array.isArray(item.selectedAddons) ? item.selectedAddons : []),
+        ...(Array.isArray(item.selectedExtras) ? item.selectedExtras : []).map((extra) => ({
+          ...extra,
+          isExtra: true
+        }))
+      ];
+
+      const seenAddon = new Set();
+      const seenExtra = new Set();
+      const addons = [];
+      const extras = [];
+
+      for (const mod of modifiers) {
+        const row = asRecord(mod) || {};
+        const id = textValue(row, ["addonId", "extraId", "id", "_id"]);
+        if (!isMongoObjectId(id)) continue;
+        const qty = Math.max(1, numberValue(row, ["quantity", "qty"], 1));
+        const asExtra =
+          row.isExtra === true ||
+          Boolean(textValue(row, ["extraId"])) ||
+          knownExtraIds.has(id);
+
+        if (asExtra) {
+          if (seenExtra.has(id)) continue;
+          seenExtra.add(id);
+          extras.push({ extraId: id, quantity: qty });
+        } else {
+          if (seenAddon.has(id)) continue;
+          seenAddon.add(id);
+          addons.push({ addonId: id, quantity: qty });
+        }
+      }
+
       const variantId = resolveCartLineVariantId(item);
-
       const row = {
-        cartItemId:
-          textValue(item, ["cartItemId"]) ||
-          `${productId}-${selectedBun || "default"}-${selectedAddons.map((a) => a.id).join("-") || "noaddons"}`,
-        product: {
-          id: productId,
-          name: textValue(product, ["name", "title"]) || textValue(item, ["name"]),
-          slug: textValue(product, ["slug"]),
-          sku: textValue(product, ["sku"])
-        },
-        quantity,
-        selectedBun,
-        selectedAddons,
-        specialInstructions: textValue(item, ["specialInstructions", "notes"]) || "",
-        unitPrice,
-        totalPrice
+        productId,
+        quantity: Math.max(1, numberValue(item, ["quantity"], 1)),
+        notes: textValue(item, ["specialInstructions", "notes"]) || "",
+        addons,
+        extras
       };
-
-      // Help backend price lookup when local unitPrice was missing/0.
       if (variantId) row.variantId = variantId;
-
       return row;
     })
     .filter(Boolean);
 
   return {
+    frontendDomainUrl: String(frontendDomainUrl || "").trim(),
     branchId: String(branchId || "").trim(),
     branchName: String(branchName || "").trim(),
     items
@@ -586,7 +610,8 @@ function mapPaymentMethod(method) {
 }
 
 /**
- * Build checkout payload for POST /api/restaurant/user/checkout
+ * Build checkout payload for POST /api/restaurant/user/checkout.
+ * Payment is NOT sent here — select paymentType/method on the next page, then POST /orders.
  */
 function buildCheckoutPayload({
   frontendDomainUrl = getPublicFrontendDomainUrl(),
@@ -597,42 +622,66 @@ function buildCheckoutPayload({
   orderMode = "delivery",
   selectedArea = "",
   deliveryAddress = "",
-  paymentMethod = "cod",
   deliveryFee = 0,
   notes = "",
   customerName = "",
   customerContact = ""
 } = {}) {
-  return {
+  const mode = String(orderMode || "delivery")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  const normalizedMode =
+    mode === "pickup" || mode === "pick_up"
+      ? "pickup"
+      : mode === "dine_in" || mode === "dinein" || mode === "dine"
+        ? "dine_in"
+        : "delivery";
+
+  const payload = {
+    frontendDomainUrl: String(frontendDomainUrl || "").trim(),
     branchId: String(branchId || "").trim(),
     branchName: String(branchName || "").trim(),
-    orderMode: String(orderMode || "delivery").trim() || "delivery",
-    paymentMethod: mapPaymentMethod(paymentMethod),
-    selectedArea: String(selectedArea || "").trim(),
+    orderMode: normalizedMode,
     latitude: String(latitude ?? "").trim(),
     longitude: String(longitude ?? "").trim(),
-    deliveryAddress: String(deliveryAddress || "").trim(),
-    deliveryFee: Number(deliveryFee) || 0,
-    notes: String(notes || "").trim(),
     customerName: String(customerName || "").trim(),
     customerContact: String(customerContact || "").trim(),
-    frontendDomainUrl: String(frontendDomainUrl || "").trim()
+    notes: String(notes || "").trim()
   };
+
+  // Delivery-only fields (Postman: pickup / dine_in omit these).
+  if (normalizedMode === "delivery") {
+    payload.selectedArea = String(selectedArea || "").trim();
+    payload.deliveryAddress = String(deliveryAddress || "").trim();
+    payload.deliveryFee = Number(deliveryFee) || 0;
+  }
+
+  return payload;
 }
 
 async function syncUserCart(payload, frontendDomainUrl = getPublicFrontendDomainUrl()) {
+  const domain = String(frontendDomainUrl || getPublicFrontendDomainUrl() || "").trim();
+  const incoming = asRecord(payload) || {};
+  const body = {
+    ...incoming,
+    frontendDomainUrl: textValue(incoming, ["frontendDomainUrl"]) || domain
+  };
+
   const result = await cartFetch({
     path: "/api/restaurant/user/cart/sync",
     method: "POST",
-    body: payload || {},
-    frontendDomainUrl
+    body,
+    frontendDomainUrl: domain,
+    includeDomainInQuery: true
   });
 
   const record = asRecord(result.data) || {};
   return {
     ...result,
     mergedFromLocal: record.mergedFromLocal === true,
-    clearLocalStorage: record.clearLocalStorage === true,
+    // Always keep localStorage mirror; never wipe on sync even if backend hints it.
+    clearLocalStorage: false,
     addedOrMergedCount:
       typeof record.addedOrMergedCount === "number" ? record.addedOrMergedCount : 0,
     message: result.message || (result.ok ? "Cart synced." : "Cart sync failed.")
@@ -796,7 +845,19 @@ async function clearUserCart(frontendDomainUrl = getPublicFrontendDomainUrl()) {
 }
 
 async function checkoutUserCart(payload) {
-  const body = buildCheckoutPayload(payload || {});
+  const incoming = asRecord(payload) || {};
+  // Allow callers to pass a ready-built body or raw fields.
+  const body = incoming.frontendDomainUrl && incoming.branchId && incoming.orderMode
+    ? {
+        ...incoming,
+        // Never send payment on checkout — selection happens before POST /orders.
+        paymentMethod: undefined,
+        paymentType: undefined
+      }
+    : buildCheckoutPayload(incoming);
+  delete body.paymentMethod;
+  delete body.paymentType;
+
   // Auth optional: guest checkout returns empty customer; login fills details.
   const result = await cartFetch({
     path: "/api/restaurant/user/checkout",
@@ -808,6 +869,12 @@ async function checkoutUserCart(payload) {
   });
 
   const record = asRecord(result.data) || {};
+  const paymentOptions = Array.isArray(record.paymentOptions)
+    ? record.paymentOptions
+    : Array.isArray(record.fulfillment?.paymentOptions)
+      ? record.fulfillment.paymentOptions
+      : [];
+
   return {
     ...result,
     success: record.success === true || result.ok,
@@ -820,7 +887,10 @@ async function checkoutUserCart(payload) {
     fulfillment: asRecord(record.fulfillment),
     priceSummary: asRecord(record.priceSummary),
     checkout: asRecord(record.checkout),
-    placeOrderPayload: asRecord(record.placeOrderPayload),
+    paymentOptions,
+    placeOrderPayload:
+      asRecord(record.placeOrderPayload) || asRecord(record.testPlaceOrderBody),
+    testPlaceOrderBody: asRecord(record.testPlaceOrderBody),
     checkoutItems: Array.isArray(record.items)
       ? record.items
       : Array.isArray(record.checkout?.items)

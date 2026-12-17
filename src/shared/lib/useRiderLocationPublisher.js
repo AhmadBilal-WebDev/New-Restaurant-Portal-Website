@@ -18,7 +18,7 @@ import {
 
 /**
  * While orderIds are out_for_delivery, watch GPS and publish via socket
- * (HTTP fallback). Uses backend clientHints when provided.
+ * (HTTP fallback). Target emit cadence ~3s per backend checklist.
  */
 function useRiderLocationPublisher({
   orderIds = [],
@@ -34,6 +34,7 @@ function useRiderLocationPublisher({
   const [socketConnected, setSocketConnected] = useState(false);
   const connectionRef = useRef(null);
   const lastPublishedRef = useRef(null);
+  const throttleUntilRef = useRef(0);
   const hintsRef = useRef({ socketHintsByOrderId, clientHints });
   hintsRef.current = { socketHintsByOrderId, clientHints };
   const onLocationRef = useRef(onLocation);
@@ -54,7 +55,9 @@ function useRiderLocationPublisher({
         role: 'rider',
         frontendDomainUrl,
         onConnectionChange: (state) => {
-          if (!cancelled) setSocketConnected(Boolean(state?.connected));
+          if (!cancelled) {
+            setSocketConnected(Boolean(state?.connected && state?.ready !== false));
+          }
         }
       });
       if (cancelled) {
@@ -62,6 +65,7 @@ function useRiderLocationPublisher({
         return;
       }
       connectionRef.current = connection;
+      setSocketConnected(Boolean(connection?.socket?.connected));
     }
 
     void ensureSocket();
@@ -91,14 +95,18 @@ function useRiderLocationPublisher({
     let stopped = false;
     setPublishing(true);
 
-    const intervalMs =
-      Number(hintsRef.current.clientHints?.recommendedEmitIntervalMs) || 5000;
-    const minMove =
-      Number(hintsRef.current.clientHints?.minMoveMeters) || 25;
+    // Backend: do not spam faster than ~3s (server throttles).
+    const intervalMs = Math.max(
+      3000,
+      Number(hintsRef.current.clientHints?.recommendedEmitIntervalMs) || 3000
+    );
+    const minMove = Number(hintsRef.current.clientHints?.minMoveMeters) || 25;
     const preferSocket = hintsRef.current.clientHints?.useSocketNotHttp !== false;
 
     async function publish(fix, { force = false } = {}) {
       if (stopped || !fix) return;
+      if (Date.now() < throttleUntilRef.current) return;
+
       const prev = lastPublishedRef.current;
       if (
         !force &&
@@ -125,13 +133,24 @@ function useRiderLocationPublisher({
       for (const orderId of activeIds) {
         const hints = hintsRef.current.socketHintsByOrderId?.[orderId];
         let ok = false;
+
         if (preferSocket && connectionRef.current?.socket?.connected) {
-          ok = emitRiderLocation(connectionRef.current, {
+          const emitResult = await emitRiderLocation(connectionRef.current, {
             orderId,
             ...payload,
             socketHints: hints
           });
+          if (emitResult?.throttled) {
+            throttleUntilRef.current =
+              Date.now() + Math.max(3000, Number(emitResult.retryAfterMs) || 3000);
+            continue;
+          }
+          ok = emitResult?.ok === true;
+          if (emitResult?.tracking) {
+            onLocationRef.current?.(payload, emitResult.tracking, orderId);
+          }
         }
+
         if (!ok) {
           const result = await updateOrderTrackingLocation({
             orderId,
@@ -139,6 +158,9 @@ function useRiderLocationPublisher({
             frontendDomainUrl
           });
           ok = result.ok;
+          if (result.throttled) {
+            throttleUntilRef.current = Date.now() + intervalMs;
+          }
           if (result.tracking) {
             onLocationRef.current?.(payload, result.tracking, orderId);
           }
@@ -176,7 +198,7 @@ function useRiderLocationPublisher({
       },
       {
         enableHighAccuracy: true,
-        maximumAge: 3000,
+        maximumAge: 2000,
         timeout: 20000
       }
     );
@@ -196,9 +218,8 @@ function useRiderLocationPublisher({
           { force: true }
         );
       });
-    }, Math.max(intervalMs, 4000));
+    }, intervalMs);
 
-    // Immediate first fix
     void requestCurrentPosition().then((result) => {
       if (!result.ok) {
         onErrorRef.current?.(result.message);

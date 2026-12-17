@@ -40,10 +40,12 @@ function extractRoleId(data) {
   return typeof id === "string" ? id : "";
 }
 function staffBranchLabel(role) {
-  if (role.showAllBranches) return "All Branches";
+  if (role.showAllBranches || role.accessAllBranches) return "All Branches";
   const names = (role.branchNames || []).map((n) => n.trim()).filter(Boolean);
   if (names.length === 1) return names[0];
   if (names.length > 1) return names.join(", ");
+  const ids = (role.branchIds || []).map((id) => String(id || "").trim()).filter(Boolean);
+  if (ids.length) return ids.length === 1 ? ids[0] : `${ids.length} branches`;
   return role.branchName?.trim() || "—";
 }
 function formatStaffDateTime(value) {
@@ -128,6 +130,12 @@ function mapPermissionButtons(value) {
   if (!Array.isArray(value)) return [];
   const mapped = [];
   for (const button of value) {
+    // create-role contract stores flat string keys: buttons: ["orders", "kitchendisplay"]
+    if (typeof button === "string" && button.trim()) {
+      const key = button.trim();
+      mapped.push({ key, label: key, buttons: [] });
+      continue;
+    }
     const entry = asRecord(button);
     if (!entry) continue;
     const key = textValue(entry, ["key", "id"]);
@@ -187,7 +195,7 @@ function mapRole(value) {
     permissions = mapPermissionTree(row.allowedSidebar ?? row.sidebar ?? row.sidebarButtons);
   }
   const dob = textValue(row, ["dateOfBirth", "dob"]);
-  const showAll = readFlag(row, ["showAllBranches", "accessAllBranches", "allBranches"]) === true;
+  const showAll = readFlag(row, ["accessAllBranches", "showAllBranches", "allBranches"]) === true;
   const branchNames = readStringArray(row, ["branchNames", "branches"]);
   const branchIds = readStringArray(row, ["branchIds"]);
   const branchName = textValue(row, ["branchName", "branch", "assignedBranch"]) || (branchNames.length === 1 ? branchNames[0] : "") || (branchNames.length > 1 ? branchNames.join(", ") : "");
@@ -196,6 +204,7 @@ function mapRole(value) {
     id,
     status,
     showAllBranches: showAll,
+    accessAllBranches: showAll,
     branchName,
     branchNames,
     branchIds,
@@ -308,15 +317,25 @@ async function getStaffRoles(frontendDomainUrl) {
   }
 }
 async function createStaffRole(payload, frontendDomainUrl = currentFrontendDomain()) {
-  const query = new URLSearchParams({ frontendDomainUrl });
-  return staffRequest(`/api/restaurant/staff/create-role?${query.toString()}`, "POST", payload);
+  const domain = String(frontendDomainUrl || currentFrontendDomain() || "").trim();
+  const query = new URLSearchParams({ frontendDomainUrl: domain });
+  const body = {
+    ...(payload && typeof payload === "object" ? payload : {}),
+    frontendDomainUrl: domain
+  };
+  return staffRequest(`/api/restaurant/staff/create-role?${query.toString()}`, "POST", body);
 }
 async function updateStaffRole(id, payload, frontendDomainUrl = currentFrontendDomain()) {
-  const query = new URLSearchParams({ frontendDomainUrl });
+  const domain = String(frontendDomainUrl || currentFrontendDomain() || "").trim();
+  const query = new URLSearchParams({ frontendDomainUrl: domain });
+  const body = {
+    ...(payload && typeof payload === "object" ? payload : {}),
+    frontendDomainUrl: domain
+  };
   return staffRequest(
     `/api/restaurant/staff/update-role/${encodeURIComponent(id)}?${query.toString()}`,
     "PUT",
-    payload
+    body
   );
 }
 function domainBody(frontendDomainUrl) {

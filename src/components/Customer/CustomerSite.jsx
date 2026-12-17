@@ -825,14 +825,15 @@ const CustomerSite = ({ onOpenAdmin }) => {
       currentBranch?.address ||
       "";
     const deliveryFee =
-      orderMode === "pickup" ? 0 : Number(currentBranch?.deliveryFee) || 0;
+      orderMode === "pickup" || orderMode === "dine_in"
+        ? 0
+        : Number(currentBranch?.deliveryFee) || 0;
 
     return buildCheckoutPayload({
       frontendDomainUrl: getPublicFrontendDomainUrl(),
       branchId,
       branchName,
       orderMode,
-      paymentMethod: draft.paymentMethod || "cod",
       selectedArea,
       latitude: branchSelection.latitude || "",
       longitude: branchSelection.longitude || "",
@@ -897,7 +898,9 @@ const CustomerSite = ({ onOpenAdmin }) => {
           success: result.success,
           checkoutAllowed: result.checkoutAllowed,
           nextStep: result.nextStep,
-          nextApi: result.nextApi
+          nextApi: result.nextApi,
+          paymentOptions: result.paymentOptions,
+          placeOrderPayload: result.placeOrderPayload
         },
         fallbackItems: cartItems,
         createdAt: new Date().toISOString()
@@ -1011,19 +1014,38 @@ const CustomerSite = ({ onOpenAdmin }) => {
         const payload = buildCartSyncPayload({
           cartItems: brandNew,
           branchId,
-          branchName
+          branchName,
+          frontendDomainUrl: domain
         });
-        const syncResult = await syncUserCart(payload, domain);
-        if (!syncResult.ok && showToast) {
-          addToast(
-            "Cart sync failed",
-            syncResult.message || "Could not merge local cart.",
-            "error"
-          );
+        if (payload.items.length) {
+          const syncResult = await syncUserCart(payload, domain);
+          if (!syncResult.ok) {
+            if (showToast) {
+              addToast(
+                "Cart sync failed",
+                syncResult.message || "Could not merge local cart.",
+                "error"
+              );
+            }
+            return { ok: false, message: syncResult.message, pendingCount: pending.length };
+          }
         }
       }
 
+      // Hydrate from server AND keep the same lines mirrored in localStorage
+      // until the user removes items or places an order.
       const loaded = await loadAccountCart({ showToast: false });
+      if (!loaded.ok) {
+        if (showToast) {
+          addToast(
+            "Cart load failed",
+            loaded.message || "Synced but could not refresh cart.",
+            "error"
+          );
+        }
+        return { ok: false, message: loaded.message, pendingCount: pending.length };
+      }
+
       if (showToast && pending.length) {
         addToast(
           "Cart synced",
@@ -1031,7 +1053,7 @@ const CustomerSite = ({ onOpenAdmin }) => {
           "success"
         );
       }
-      return { ok: loaded.ok !== false, reconciled: true, pendingCount: pending.length };
+      return { ok: true, reconciled: true, pendingCount: pending.length };
     } finally {
       cartSyncInFlightRef.current = false;
       setIsCartSyncing(false);

@@ -21,11 +21,12 @@ async function POST(request) {
   });
   const record = body && typeof body === "object" ? body : null;
   if (record && typeof record.frontendDomainUrl === "string" && record.frontendDomainUrl.trim()) {
+    const domain = record.frontendDomainUrl.trim();
     if (!target.searchParams.get("frontendDomainUrl")) {
-      target.searchParams.set("frontendDomainUrl", record.frontendDomainUrl.trim());
+      target.searchParams.set("frontendDomainUrl", domain);
     }
-    const { frontendDomainUrl: _omit, ...rest } = record;
-    body = rest;
+    // Keep frontendDomainUrl in body — create-role contract expects it there.
+    body = { ...record, frontendDomainUrl: domain };
   }
   try {
     const response = await fetch(target.toString(), {

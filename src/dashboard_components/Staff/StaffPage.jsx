@@ -10,7 +10,6 @@ import {
   createStaffRole,
   deleteStaffRole,
   extractRoleId,
-  formatStaffCnic,
   formatStaffDateTime,
   getStaffRoles,
   roleCreatedAt,
@@ -52,40 +51,80 @@ import {
   getPakistanDistricts,
   isPakistanCountry
 } from '@/shared/lib/pakistanDistricts';
-const INPUT_CLASS = "admin-field admin-field-solid cursor-text";
-const SELECT_CLASS = "admin-field admin-field-solid admin-select";
+const INPUT_CLASS = "admin-field cursor-text";
+const SELECT_CLASS = "admin-field admin-select";
 const FORM_GRID = "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 min-w-0";
-const FORM_SECTION = "rounded-2xl border border-[#e5e7eb] bg-[#fafbfc] p-4 sm:p-5 lg:p-6 space-y-5 min-w-0";
-const GENDER_BTN_BASE = "w-full min-h-[46px] rounded-xl border px-2 sm:px-3 py-2.5 text-sm font-bold transition-all cursor-pointer";
+const FORM_SECTION =
+  "rounded-2xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-surface,#14161B)] p-4 sm:p-5 lg:p-6 space-y-5 min-w-0";
+const FIELD_ERROR = "mt-1.5 text-[11px] font-semibold text-red-400";
+const GENDER_BTN_BASE =
+  "w-full min-h-[46px] rounded-xl border px-2 sm:px-3 py-2.5 text-sm font-bold transition-all cursor-pointer";
 const GENDER_BTN_ACTIVE = `${GENDER_BTN_BASE} border-[#FF5A1F] bg-[#FF5A1F] !text-white shadow-sm shadow-[#FF5A1F]/25`;
-const GENDER_BTN_IDLE = `${GENDER_BTN_BASE} border-[#d1d5db] bg-white text-neutral-600 hover:border-[#FF5A1F]/60`;
-function FieldLabel({
-  children,
-  required,
-  icon: Icon
-}) {
-  return <span className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-neutral-500">
-    {Icon ? <Icon className="h-3.5 w-3.5 shrink-0 text-neutral-400" /> : null}
-    <span>{children}</span>
-    {required ? <span className="text-[#FF5A1F]">*</span> : null}
-  </span>;
+const GENDER_BTN_IDLE = `${GENDER_BTN_BASE} border-[var(--admin-border,#292D35)] bg-[var(--admin-input,#101216)] text-[var(--admin-muted,#A3A3A3)] hover:border-[#FF5A1F]/60 hover:text-[var(--admin-text,#fff)]`;
+
+function formatDialCode(phonecode) {
+  const raw = String(phonecode || "").trim();
+  if (!raw) return "";
+  const cleaned = raw.replace(/[^\d+]/g, "").replace(/^\+/, "");
+  return cleaned ? `+${cleaned.split(/[- ]/)[0]}` : "";
 }
-function FormSectionHeader({
-  icon: Icon,
-  title,
-  description
-}) {
-  return <div className="flex items-start gap-3 pb-1">
-    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FF5A1F]/12 text-[#FF5A1F]">
-      <Icon className="h-5 w-5" />
+
+function isValidEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim());
+}
+
+function isAdultDob(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return false;
+  const dob = new Date(raw);
+  if (Number.isNaN(dob.getTime())) return false;
+  const today = new Date();
+  let age = today.getFullYear() - dob.getFullYear();
+  const monthDiff = today.getMonth() - dob.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) age -= 1;
+  return age >= 18 && age <= 80;
+}
+
+function isValidContactNumber(countryCode, contactNumber) {
+  const digits = String(contactNumber || "").replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return false;
+  if (String(countryCode || "").trim() === "+92") {
+    return /^3\d{9}$/.test(digits);
+  }
+  return true;
+}
+
+function FieldLabel({ children, required, icon: Icon }) {
+  return (
+    <span className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
+      {Icon ? <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--admin-faint,#737373)]" /> : null}
+      <span>{children}</span>
+      {required ? <span className="text-[#FF5A1F]">*</span> : null}
     </span>
-    <div className="min-w-0 pt-0.5">
-      <h3 className="text-sm sm:text-[15px] font-black uppercase tracking-wide text-[#1a1d26] font-['Outfit',sans-serif]">
-        {title}
-      </h3>
-      <p className="mt-0.5 text-[12px] text-[#6b7280] leading-snug">{description}</p>
+  );
+}
+
+function FormSectionHeader({ icon: Icon, title, description }) {
+  return (
+    <div className="flex items-start gap-3 pb-1">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FF5A1F]/12 text-[#FF5A1F]">
+        <Icon className="h-5 w-5" />
+      </span>
+      <div className="min-w-0 pt-0.5">
+        <h3 className="text-sm sm:text-[15px] font-black uppercase tracking-wide text-[var(--admin-text,#fff)] font-['Outfit',sans-serif]">
+          {title}
+        </h3>
+        <p className="mt-0.5 text-[12px] text-[var(--admin-faint,#737373)] leading-snug">
+          {description}
+        </p>
+      </div>
     </div>
-  </div>;
+  );
+}
+
+function FieldError({ message }) {
+  if (!message) return null;
+  return <p className={FIELD_ERROR}>{message}</p>;
 }
 function SkeletonPulse({ className = "" }) {
   return <div className={`admin-skeleton ${className}`} />;
@@ -127,14 +166,24 @@ function collectNestedButtonKeys(buttons) {
   walk(buttons);
   return keys;
 }
-function buildPermissionButtonsPayload(buttons, selectedByParent, parentKey) {
-  const selected = selectedByParent[parentKey] || [];
-  const source = selected.length > 0 ? buttons.filter((button) => selected.includes(button.key)) : buttons;
-  return source.map((button) => ({
-    key: button.key,
-    label: button.label,
-    buttons: button.buttons.length ? buildPermissionButtonsPayload(button.buttons, selectedByParent, button.key) : []
-  }));
+/**
+ * API contract: permissions: [{ key, buttons: string[] }]
+ * buttons = selected child keys under that sidebar section (flat string ids).
+ */
+function buildCreateRolePermissionsPayload(permissionKeys, selectedByParent, sidebarPermissions) {
+  return (Array.isArray(permissionKeys) ? permissionKeys : [])
+    .map((key) => {
+      const section = (Array.isArray(sidebarPermissions) ? sidebarPermissions : []).find(
+        (row) => row.key === key
+      );
+      const available = (section?.buttons || []).map((button) => button.key).filter(Boolean);
+      const selected = Array.isArray(selectedByParent?.[key]) ? selectedByParent[key] : [];
+      const buttons = (selected.length ? selected : available).filter((buttonKey) =>
+        available.length ? available.includes(buttonKey) : Boolean(buttonKey)
+      );
+      return { key, buttons };
+    })
+    .filter((entry) => entry.key);
 }
 const ROLE_OPTIONS = [
   "Owner",
@@ -154,13 +203,14 @@ const emptyRoleForm = {
   lastName: "",
   fatherName: "",
   email: "",
-  showAllBranches: true,
-  branchName: "",
+  accessAllBranches: true,
+  branchIds: [],
   reason: "",
   cnic: "",
   address: "",
   country: "Pakistan",
   countryIso: "PK",
+  dialCountryIso: "PK",
   province: "",
   provinceIso: "",
   district: "",
@@ -192,6 +242,7 @@ const StaffPage = ({ mode = "all" }) => {
   const isAddPage = mode === "add";
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [formData, setFormData] = useState({
     name: "",
     role: "manager",
@@ -264,6 +315,60 @@ const StaffPage = ({ mode = "all" }) => {
       return [];
     }
   }, [geoLib]);
+
+  const dialCountries = useMemo(() => {
+    return countries
+      .map((country) => {
+        const dial = formatDialCode(country.phonecode);
+        if (!dial) return null;
+        return {
+          isoCode: country.isoCode,
+          name: country.name,
+          dial
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [countries]);
+
+  // Ensure PK defaults resolve once geo package loads (dropdowns need real options).
+  useEffect(() => {
+    if (!countries.length) return;
+    setRoleForm((prev) => {
+      const hasCountry = countries.some((c) => c.isoCode === prev.countryIso);
+      const pk = countries.find((c) => c.isoCode === "PK");
+      const nextCountry = hasCountry
+        ? countries.find((c) => c.isoCode === prev.countryIso)
+        : pk || countries[0];
+      if (!nextCountry) return prev;
+
+      const hasDial = dialCountries.some((c) => c.isoCode === prev.dialCountryIso);
+      const nextDial =
+        (hasDial
+          ? dialCountries.find((c) => c.isoCode === prev.dialCountryIso)
+          : dialCountries.find((c) => c.isoCode === nextCountry.isoCode)) ||
+        dialCountries.find((c) => c.isoCode === "PK") ||
+        dialCountries[0];
+
+      const next = {
+        ...prev,
+        countryIso: nextCountry.isoCode,
+        country: nextCountry.name,
+        dialCountryIso: nextDial?.isoCode || prev.dialCountryIso || nextCountry.isoCode,
+        countryCode: nextDial?.dial || formatDialCode(nextCountry.phonecode) || prev.countryCode
+      };
+
+      if (
+        next.countryIso === prev.countryIso &&
+        next.country === prev.country &&
+        next.dialCountryIso === prev.dialCountryIso &&
+        next.countryCode === prev.countryCode
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [countries, dialCountries]);
 
   const provinces = useMemo(() => {
     if (!geoLib?.State || !roleForm.countryIso) return [];
@@ -447,6 +552,7 @@ const StaffPage = ({ mode = "all" }) => {
     setCustomRole(false);
     setEditingRoleId(null);
     setEditingStaff(null);
+    setFieldErrors({});
   }, [isAddPage]);
   const handleOpenAdd = () => {
     navigateAdmin("add_staff");
@@ -464,72 +570,92 @@ const StaffPage = ({ mode = "all" }) => {
     setIsModalOpen(true);
   };
   const toggleKey = (list, key) => list.includes(key) ? list.filter((item) => item !== key) : [...list, key];
+
+  const validateRoleForm = () => {
+    const errors = {};
+    const firstName = roleForm.firstName.trim();
+    const lastName = roleForm.lastName.trim();
+    const fatherName = roleForm.fatherName.trim();
+    const email = roleForm.email.trim();
+    const cnicDigits = roleForm.cnic.replace(/\D/g, "");
+    const contactDigits = roleForm.contactNumber.replace(/\D/g, "");
+
+    if (!firstName) errors.firstName = "First name is required.";
+    else if (firstName.length < 2) errors.firstName = "Enter at least 2 characters.";
+    if (!lastName) errors.lastName = "Last name is required.";
+    else if (lastName.length < 2) errors.lastName = "Enter at least 2 characters.";
+    if (!fatherName) errors.fatherName = "Father name is required.";
+    else if (fatherName.length < 2) errors.fatherName = "Enter at least 2 characters.";
+    if (!email) errors.email = "Email is required.";
+    else if (!isValidEmail(email)) errors.email = "Enter a valid email address.";
+    if (!cnicDigits) errors.cnic = "CNIC is required.";
+    else if (cnicDigits.length !== 13) errors.cnic = "CNIC must be exactly 13 digits.";
+    if (!roleForm.dateOfBirth) errors.dateOfBirth = "Date of birth is required.";
+    else if (!isAdultDob(roleForm.dateOfBirth)) {
+      errors.dateOfBirth = "Staff must be between 18 and 80 years old.";
+    }
+    if (!roleForm.gender) errors.gender = "Select gender.";
+    if (!roleForm.countryCode.trim()) errors.countryCode = "Select country code.";
+    if (!contactDigits) errors.contactNumber = "Contact number is required.";
+    else if (!isValidContactNumber(roleForm.countryCode, contactDigits)) {
+      errors.contactNumber =
+        roleForm.countryCode === "+92"
+          ? "Enter a valid PK mobile (10 digits starting with 3)."
+          : "Enter a valid phone number (7–15 digits).";
+    }
+    if (!roleForm.address.trim()) errors.address = "Address is required.";
+    else if (roleForm.address.trim().length < 5) errors.address = "Enter a fuller street address.";
+    if (!roleForm.roleName.trim()) errors.roleName = "Select or type a role name.";
+    if (!roleForm.accessAllBranches && !(roleForm.branchIds || []).length) {
+      errors.branchIds = "Select at least one branch, or choose All Branches.";
+    }
+    if (!roleForm.reason.trim()) errors.reason = "Reason is required.";
+    else if (roleForm.reason.trim().length < 8) {
+      errors.reason = "Reason should be at least 8 characters.";
+    }
+    if (!roleForm.countryIso || !roleForm.country.trim()) {
+      errors.country = "Select a country.";
+    }
+    if (!roleForm.provinceIso || !roleForm.province.trim()) {
+      errors.province = "Select a province / state.";
+    }
+    if (!roleForm.district.trim()) errors.district = "Select a district.";
+    if (!roleForm.city.trim()) errors.city = "Select a city.";
+    if (roleForm.permissionKeys.length === 0) {
+      errors.permissions = "Select at least one sidebar permission.";
+    }
+    return errors;
+  };
+
   const handleCreateRole = async (e) => {
     e.preventDefault();
     if (savingRole) return;
-    const required = [
-      ["Role name", roleForm.roleName],
-      ["First name", roleForm.firstName],
-      ["Last name", roleForm.lastName],
-      ["Father name", roleForm.fatherName],
-      ["Email", roleForm.email],
-      ["CNIC", roleForm.cnic],
-      ["Address", roleForm.address],
-      ["Country", roleForm.country],
-      ["Province", roleForm.province],
-      ["District", roleForm.district],
-      ["City", roleForm.city],
-      ["Country code", roleForm.countryCode],
-      ["Contact number", roleForm.contactNumber],
-      ["Gender", roleForm.gender],
-      ["Date of birth", roleForm.dateOfBirth]
-    ];
-    const missing = required.find(([, value]) => !value.trim());
-    if (missing) {
-      addToast("Missing Field", `${missing[0]} is required.`, "warning");
-      return;
-    }
-    if (!roleForm.showAllBranches && !roleForm.branchName.trim()) {
-      addToast("Branch Required", "Select a branch, or choose All Branches.", "warning");
-      return;
-    }
-    if (!roleForm.reason.trim()) {
-      addToast("Reason Required", "Enter a reason for creating this staff role.", "warning");
+    const errors = validateRoleForm();
+    setFieldErrors(errors);
+    const firstError = Object.values(errors)[0];
+    if (firstError) {
+      addToast("Check Form", firstError, "warning");
       return;
     }
     const cnicDigits = roleForm.cnic.replace(/\D/g, "");
-    if (cnicDigits.length !== 13) {
-      addToast("Invalid CNIC", "Enter 13 digits only, for example 1234567890123.", "warning");
-      return;
-    }
-    if (roleForm.permissionKeys.length === 0) {
-      addToast("Permissions Required", "Select at least one sidebar permission.", "warning");
-      return;
-    }
     setSavingRole(true);
-    const permissions = roleForm.permissionKeys.map((key) => {
-      const item = sidebarPermissions.find((row) => row.key === key);
-      return {
-        key,
-        label: item?.label || key,
-        buttons: buildPermissionButtonsPayload(
-          item?.buttons || [],
-          roleForm.selectedButtons,
-          key
-        )
-      };
-    });
     const domain = getFrontendDomain();
+    const accessAllBranches = roleForm.accessAllBranches === true;
+    const branchIds = accessAllBranches
+      ? []
+      : (Array.isArray(roleForm.branchIds) ? roleForm.branchIds : [])
+          .map((id) => String(id || "").trim())
+          .filter(Boolean);
     const payload = {
-      showAllBranches: roleForm.showAllBranches,
-      branchName: roleForm.showAllBranches ? "" : roleForm.branchName.trim(),
-      reason: roleForm.reason.trim(),
+      frontendDomainUrl: domain,
+      accessAllBranches,
+      branchIds,
       roleName: roleForm.roleName.trim(),
       firstName: roleForm.firstName.trim(),
       lastName: roleForm.lastName.trim(),
       fatherName: roleForm.fatherName.trim(),
       email: roleForm.email.trim(),
-      cnic: formatStaffCnic(cnicDigits),
+      cnic: cnicDigits,
       address: roleForm.address.trim(),
       country: roleForm.country.trim(),
       province: roleForm.province.trim(),
@@ -539,15 +665,23 @@ const StaffPage = ({ mode = "all" }) => {
       contactNumber: roleForm.contactNumber.trim(),
       gender: roleForm.gender,
       dateOfBirth: roleForm.dateOfBirth,
-      permissions
+      reason: roleForm.reason.trim(),
+      permissions: buildCreateRolePermissionsPayload(
+        roleForm.permissionKeys,
+        roleForm.selectedButtons,
+        sidebarPermissions
+      )
     };
-    const result = editingRoleId ? await updateStaffRole(editingRoleId, payload, domain) : await createStaffRole(payload, domain);
+    const result = editingRoleId
+      ? await updateStaffRole(editingRoleId, payload, domain)
+      : await createStaffRole(payload, domain);
     setSavingRole(false);
     if (!result.ok) {
       const raw = result.data && typeof result.data === "object" && "message" in result.data ? String(result.data.message || "") : "";
       addToast(editingRoleId ? "Role Not Updated" : "Role Not Created", raw.includes("<") ? "Backend rejected the role." : raw || "Could not save role.", "error");
       return;
     }
+    setFieldErrors({});
     if (editingRoleId) {
       addToast("Role Updated", `${payload.roleName} was updated.`, "success");
       setIsModalOpen(false);
@@ -565,13 +699,14 @@ const StaffPage = ({ mode = "all" }) => {
       navigateAdmin("all_staff");
       return;
     }
-    const matchedBranch = roleForm.showAllBranches ? null : branchOptions.find((b) => b.name === roleForm.branchName);
     addStaff({
       name: `${roleForm.firstName} ${roleForm.lastName}`.trim(),
       role: "manager",
       email: roleForm.email,
       phone: `${roleForm.countryCode} ${roleForm.contactNumber}`.trim(),
-      branchId: matchedBranch?.id || (roleForm.showAllBranches ? "all" : primaryBranchId || liveBranches[0]?.id || ""),
+      branchId: accessAllBranches
+        ? "all"
+        : branchIds[0] || primaryBranchId || liveBranches[0]?.id || "",
       status: "active",
       lastActive: "Just now"
     });
@@ -583,9 +718,23 @@ const StaffPage = ({ mode = "all" }) => {
     const province = country && geoLib?.State
       ? geoLib.State.getStatesOfCountry(country.isoCode).find((item) => item.name === role.province)
       : void 0;
-    const branchNameRaw = Array.isArray(role.branchNames) && role.branchNames[0]
-      ? role.branchNames[0]
-      : String(role.branchName || "").split(",")[0]?.trim() || "";
+    const accessAllBranches = role.showAllBranches === true || role.accessAllBranches === true;
+    const roleBranchIds = Array.isArray(role.branchIds)
+      ? role.branchIds.map((id) => String(id || "").trim()).filter(Boolean)
+      : [];
+    if (!accessAllBranches && !roleBranchIds.length && role.branchName) {
+      const matched = branchOptions.find(
+        (branch) =>
+          branch.name === role.branchName ||
+          (Array.isArray(role.branchNames) && role.branchNames.includes(branch.name))
+      );
+      if (matched?.id) roleBranchIds.push(String(matched.id));
+    }
+    const dialIso =
+      dialCountries.find((item) => item.dial === formatDialCode(role.countryCode))?.isoCode ||
+      country?.isoCode ||
+      "PK";
+    setFieldErrors({});
     setRoleForm({
       ...emptyRoleForm,
       roleName: role.roleName,
@@ -593,19 +742,20 @@ const StaffPage = ({ mode = "all" }) => {
       lastName: role.lastName,
       fatherName: role.fatherName,
       email: role.email,
-      showAllBranches: role.showAllBranches,
-      branchName: role.showAllBranches ? "" : branchNameRaw,
+      accessAllBranches,
+      branchIds: accessAllBranches ? [] : roleBranchIds,
       reason: role.createdReason || role.reason || "",
       cnic: String(role.cnic || "").replace(/\D/g, "").slice(0, 13),
       address: role.address,
       country: role.country,
       countryIso: country?.isoCode || "",
+      dialCountryIso: dialIso,
       province: role.province,
       provinceIso: province?.isoCode || "",
       district: role.district,
       city: role.city,
-      countryCode: role.countryCode,
-      contactNumber: role.contactNumber,
+      countryCode: formatDialCode(role.countryCode) || role.countryCode || "+92",
+      contactNumber: String(role.contactNumber || "").replace(/\D/g, ""),
       gender: role.gender || "male",
       dateOfBirth: role.dateOfBirth,
       permissionKeys: role.permissions.map((item) => item.key),
@@ -666,7 +816,7 @@ const StaffPage = ({ mode = "all" }) => {
     }
     setIsModalOpen(false);
   };
-  const createRoleForm = <form onSubmit={handleCreateRole} className="space-y-4 sm:space-y-5 text-sm">
+  const createRoleForm = <form onSubmit={handleCreateRole} className="space-y-4 sm:space-y-5 text-sm text-[var(--admin-text,#fff)]" noValidate>
     <section className={FORM_SECTION}>
       <FormSectionHeader
         icon={User}
@@ -676,40 +826,76 @@ const StaffPage = ({ mode = "all" }) => {
       <div className={FORM_GRID}>
         <label className="block">
           <FieldLabel required>First Name</FieldLabel>
-          <input required title="First name" value={roleForm.firstName} onChange={(e) => setRoleForm({ ...roleForm, firstName: e.target.value })} placeholder="Ali" className={INPUT_CLASS} />
+          <input
+            title="First name"
+            value={roleForm.firstName}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, firstName: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, firstName: "" }));
+            }}
+            placeholder="Ali"
+            className={INPUT_CLASS}
+          />
+          <FieldError message={fieldErrors.firstName} />
         </label>
         <label className="block">
           <FieldLabel required>Last Name</FieldLabel>
-          <input required title="Last name" value={roleForm.lastName} onChange={(e) => setRoleForm({ ...roleForm, lastName: e.target.value })} placeholder="Khan" className={INPUT_CLASS} />
+          <input
+            title="Last name"
+            value={roleForm.lastName}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, lastName: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, lastName: "" }));
+            }}
+            placeholder="Khan"
+            className={INPUT_CLASS}
+          />
+          <FieldError message={fieldErrors.lastName} />
         </label>
         <label className="block">
           <FieldLabel required>Father Name</FieldLabel>
-          <input required title="Father name" value={roleForm.fatherName} onChange={(e) => setRoleForm({ ...roleForm, fatherName: e.target.value })} placeholder="Ahmed Khan" className={INPUT_CLASS} />
+          <input
+            title="Father name"
+            value={roleForm.fatherName}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, fatherName: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, fatherName: "" }));
+            }}
+            placeholder="Ahmed Khan"
+            className={INPUT_CLASS}
+          />
+          <FieldError message={fieldErrors.fatherName} />
         </label>
         <label className="block">
           <FieldLabel required>CNIC</FieldLabel>
           <input
-            required
             title="13 digit CNIC"
             inputMode="numeric"
-            maxLength={15}
+            maxLength={13}
             value={roleForm.cnic}
-            onChange={(e) => setRoleForm({ ...roleForm, cnic: e.target.value.replace(/\D/g, "").slice(0, 13) })}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, cnic: e.target.value.replace(/\D/g, "").slice(0, 13) });
+              setFieldErrors((prev) => ({ ...prev, cnic: "" }));
+            }}
             placeholder="1234567890123"
             className={INPUT_CLASS}
           />
+          <FieldError message={fieldErrors.cnic} />
         </label>
         <label className="block">
           <FieldLabel required icon={CalendarDays}>Date of Birth</FieldLabel>
           <input
-            required
             title="Date of birth"
             type="date"
             value={roleForm.dateOfBirth}
-            onChange={(e) => setRoleForm({ ...roleForm, dateOfBirth: e.target.value })}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, dateOfBirth: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, dateOfBirth: "" }));
+            }}
             placeholder="YYYY-MM-DD"
             className={`${INPUT_CLASS} cursor-pointer`}
           />
+          <FieldError message={fieldErrors.dateOfBirth} />
         </label>
         <div className="block min-w-0">
           <FieldLabel required>Gender</FieldLabel>
@@ -717,7 +903,10 @@ const StaffPage = ({ mode = "all" }) => {
             <button
               type="button"
               title="Male"
-              onClick={() => setRoleForm({ ...roleForm, gender: "male" })}
+              onClick={() => {
+                setRoleForm({ ...roleForm, gender: "male" });
+                setFieldErrors((prev) => ({ ...prev, gender: "" }));
+              }}
               className={roleForm.gender === "male" ? GENDER_BTN_ACTIVE : GENDER_BTN_IDLE}
             >
               Male
@@ -725,45 +914,95 @@ const StaffPage = ({ mode = "all" }) => {
             <button
               type="button"
               title="Female"
-              onClick={() => setRoleForm({ ...roleForm, gender: "female" })}
+              onClick={() => {
+                setRoleForm({ ...roleForm, gender: "female" });
+                setFieldErrors((prev) => ({ ...prev, gender: "" }));
+              }}
               className={roleForm.gender === "female" ? GENDER_BTN_ACTIVE : GENDER_BTN_IDLE}
             >
               Female
             </button>
           </div>
+          <FieldError message={fieldErrors.gender} />
         </div>
-        <label className="block sm:col-span-2 lg:col-span-2 min-w-0">
-          <FieldLabel required icon={Mail}>Email</FieldLabel>
-          <input required type="email" title="Email" value={roleForm.email} onChange={(e) => setRoleForm({ ...roleForm, email: e.target.value })} placeholder="ali@email.com" className={INPUT_CLASS} />
-        </label>
-        <label className="block sm:col-span-2 lg:col-span-1 min-w-0">
-          <FieldLabel required icon={Phone}>Country Code</FieldLabel>
-          <input
-            required
-            title="Country code"
-            value={roleForm.countryCode}
-            onChange={(e) => setRoleForm({ ...roleForm, countryCode: e.target.value })}
-            placeholder="+92"
-            className={INPUT_CLASS}
-          />
-        </label>
         <label className="block sm:col-span-2 lg:col-span-3 min-w-0">
-          <FieldLabel required icon={Phone}>Contact Number</FieldLabel>
+          <FieldLabel required icon={Mail}>Email</FieldLabel>
           <input
-            required
-            title="Contact number"
-            value={roleForm.contactNumber}
-            onChange={(e) => setRoleForm({ ...roleForm, contactNumber: e.target.value.replace(/\D/g, "") })}
-            placeholder="3001234567"
+            type="email"
+            title="Email"
+            value={roleForm.email}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, email: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, email: "" }));
+            }}
+            placeholder="ali@email.com"
             className={INPUT_CLASS}
           />
+          <FieldError message={fieldErrors.email} />
         </label>
+        <div className="block sm:col-span-2 lg:col-span-3 min-w-0">
+          <FieldLabel required icon={Phone}>Mobile Number</FieldLabel>
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(180px,0.9fr)_1.4fr] gap-2 min-w-0">
+            <select
+              title="Select country dial code"
+              value={roleForm.dialCountryIso || ""}
+              disabled={!geoReady || dialCountries.length === 0}
+              onChange={(e) => {
+                const selected = dialCountries.find((item) => item.isoCode === e.target.value);
+                setRoleForm({
+                  ...roleForm,
+                  dialCountryIso: e.target.value,
+                  countryCode: selected?.dial || roleForm.countryCode
+                });
+                setFieldErrors((prev) => ({ ...prev, countryCode: "", contactNumber: "" }));
+              }}
+              className={SELECT_CLASS}
+            >
+              <option value="">
+                {!geoReady ? "Loading countries…" : dialCountries.length ? "Select dial code" : "No countries"}
+              </option>
+              {dialCountries.map((item) => (
+                <option key={item.isoCode} value={item.isoCode}>
+                  {item.name} ({item.dial})
+                </option>
+              ))}
+            </select>
+            <input
+              title="Contact number"
+              inputMode="numeric"
+              value={roleForm.contactNumber}
+              onChange={(e) => {
+                setRoleForm({
+                  ...roleForm,
+                  contactNumber: e.target.value.replace(/\D/g, "").slice(0, 15)
+                });
+                setFieldErrors((prev) => ({ ...prev, contactNumber: "" }));
+              }}
+              placeholder={roleForm.countryCode === "+92" ? "3001234567" : "Phone number"}
+              className={INPUT_CLASS}
+            />
+          </div>
+          <p className="mt-1.5 text-[11px] text-[var(--admin-faint,#737373)]">
+            Selected code: <span className="font-bold text-[var(--admin-muted,#A3A3A3)]">{roleForm.countryCode || "—"}</span>
+          </p>
+          <FieldError message={fieldErrors.countryCode || fieldErrors.contactNumber} />
+        </div>
         <label className="block sm:col-span-2 lg:col-span-3 min-w-0">
           <FieldLabel required icon={MapPin}>Address</FieldLabel>
-          <input required title="Address" value={roleForm.address} onChange={(e) => setRoleForm({ ...roleForm, address: e.target.value })} placeholder="Street, area, landmark" className={INPUT_CLASS} />
+          <input
+            title="Address"
+            value={roleForm.address}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, address: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, address: "" }));
+            }}
+            placeholder="Street, area, landmark"
+            className={INPUT_CLASS}
+          />
+          <FieldError message={fieldErrors.address} />
         </label>
       </div>
-      <div className="flex items-start gap-2 border-t border-dashed border-[#d1d5db] pt-4 text-[12px] text-[#6b7280]">
+      <div className="flex items-start gap-2 border-t border-dashed border-[var(--admin-border,#292D35)] pt-4 text-[12px] text-[var(--admin-faint,#737373)]">
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FF5A1F]" />
         <p>Login credentials and role updates are sent to this email and phone number.</p>
       </div>
@@ -779,7 +1018,6 @@ const StaffPage = ({ mode = "all" }) => {
         <label className="block">
           <FieldLabel required>Role Name</FieldLabel>
           <select
-            required
             title="Select a role"
             value={customRole ? "custom" : roleForm.roleName}
             onChange={(e) => {
@@ -787,10 +1025,12 @@ const StaffPage = ({ mode = "all" }) => {
               if (value === "custom") {
                 setCustomRole(true);
                 setRoleForm({ ...roleForm, roleName: "" });
+                setFieldErrors((prev) => ({ ...prev, roleName: "" }));
                 return;
               }
               setCustomRole(false);
               setRoleForm({ ...roleForm, roleName: value });
+              setFieldErrors((prev) => ({ ...prev, roleName: "" }));
             }}
             className={SELECT_CLASS}
           >
@@ -799,52 +1039,80 @@ const StaffPage = ({ mode = "all" }) => {
             <option value="custom">Other / type your own</option>
           </select>
           {customRole && <input
-            required
             title="Type a custom role name"
             value={roleForm.roleName}
-            onChange={(e) => setRoleForm({ ...roleForm, roleName: e.target.value })}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, roleName: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, roleName: "" }));
+            }}
             placeholder="Kitchen Manager"
             className={`${INPUT_CLASS} mt-2`}
           />}
+          <FieldError message={fieldErrors.roleName} />
         </label>
         <label className="block sm:col-span-2 lg:col-span-2">
           <FieldLabel required>Branch Access</FieldLabel>
           <select
-            required
             title="Select branch access"
-            value={roleForm.showAllBranches ? "__all__" : roleForm.branchName}
+            value={
+              roleForm.accessAllBranches
+                ? "__all__"
+                : roleForm.branchIds?.[0] || ""
+            }
             onChange={(e) => {
               const value = e.target.value;
               if (value === "__all__") {
-                setRoleForm({ ...roleForm, showAllBranches: true, branchName: "" });
+                setRoleForm({
+                  ...roleForm,
+                  accessAllBranches: true,
+                  branchIds: []
+                });
+                setFieldErrors((prev) => ({ ...prev, branchIds: "" }));
                 return;
               }
-              setRoleForm({ ...roleForm, showAllBranches: false, branchName: value });
+              setRoleForm({
+                ...roleForm,
+                accessAllBranches: false,
+                branchIds: value ? [value] : []
+              });
+              setFieldErrors((prev) => ({ ...prev, branchIds: "" }));
             }}
             className={SELECT_CLASS}
             disabled={branchesLoading}
           >
             <option value="__all__">All Branches</option>
-            {branchOptions.map((branch) => <option key={branch.id} value={branch.name}>
-              {branch.name}
-            </option>)}
+            {branchOptions.map((branch) => (
+              <option key={branch.id} value={branch.id}>
+                {branch.name}
+              </option>
+            ))}
           </select>
-          {branchesLoading && <span className="mt-1.5 block text-[11px] font-medium text-[#6b7280]">Loading branches…</span>}
-          {!branchesLoading && branchOptions.length === 0 && <span className="mt-1.5 block text-[11px] font-medium text-amber-600">
-            No branches found from owner branches API.
-          </span>}
+          {branchesLoading && (
+            <span className="mt-1.5 block text-[11px] font-medium text-[var(--admin-faint,#737373)]">
+              Loading branches…
+            </span>
+          )}
+          {!branchesLoading && branchOptions.length === 0 && (
+            <span className="mt-1.5 block text-[11px] font-medium text-amber-400">
+              No branches found from owner branches API.
+            </span>
+          )}
+          <FieldError message={fieldErrors.branchIds} />
         </label>
         <label className="block sm:col-span-2 lg:col-span-3">
           <FieldLabel required>Reason</FieldLabel>
           <textarea
-            required
             title="Reason for this staff role"
             rows={2}
             value={roleForm.reason}
-            onChange={(e) => setRoleForm({ ...roleForm, reason: e.target.value })}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, reason: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, reason: "" }));
+            }}
             placeholder="Need evening shift cashier for Lahore branch"
             className={`${INPUT_CLASS} resize-y min-h-[72px]`}
           />
+          <FieldError message={fieldErrors.reason} />
         </label>
       </div>
     </section>
@@ -859,37 +1127,50 @@ const StaffPage = ({ mode = "all" }) => {
         <label className="block sm:col-span-2 lg:col-span-3">
           <FieldLabel required icon={Globe2}>Country</FieldLabel>
           <select
-            required
             title="Select country"
             value={roleForm.countryIso}
+            disabled={!geoReady || countries.length === 0}
             onChange={(e) => {
               const country = countries.find((item) => item.isoCode === e.target.value);
+              const dial = formatDialCode(country?.phonecode);
               setRoleForm({
                 ...roleForm,
                 countryIso: e.target.value,
                 country: country?.name || "",
-                countryCode: country?.phonecode ? `+${country.phonecode}` : roleForm.countryCode,
+                dialCountryIso: e.target.value || roleForm.dialCountryIso,
+                countryCode: dial || roleForm.countryCode,
                 province: "",
                 provinceIso: "",
                 district: "",
                 city: ""
               });
+              setFieldErrors((prev) => ({
+                ...prev,
+                country: "",
+                province: "",
+                district: "",
+                city: ""
+              }));
             }}
             className={SELECT_CLASS}
           >
-            <option value="">Select country</option>
-            {countries.map((country) => <option key={country.isoCode} value={country.isoCode}>
-              {country.name}
-            </option>)}
+            <option value="">
+              {!geoReady ? "Loading countries…" : countries.length ? "Select country" : "Countries unavailable"}
+            </option>
+            {countries.map((country) => (
+              <option key={country.isoCode} value={country.isoCode}>
+                {country.name}
+              </option>
+            ))}
           </select>
+          <FieldError message={fieldErrors.country} />
         </label>
         <label className="block">
           <FieldLabel required>Province / State</FieldLabel>
           <select
-            required
             title="Select province"
             value={roleForm.provinceIso}
-            disabled={!roleForm.countryIso}
+            disabled={!roleForm.countryIso || provinces.length === 0}
             onChange={(e) => {
               const province = provinces.find((item) => item.isoCode === e.target.value);
               setRoleForm({
@@ -899,51 +1180,69 @@ const StaffPage = ({ mode = "all" }) => {
                 district: "",
                 city: ""
               });
+              setFieldErrors((prev) => ({ ...prev, province: "", district: "", city: "" }));
             }}
             className={SELECT_CLASS}
           >
             <option value="">{roleForm.countryIso ? "Select province" : "Select country first"}</option>
-            {provinces.map((province) => <option key={province.isoCode} value={province.isoCode}>{province.name}</option>)}
+            {provinces.map((province) => (
+              <option key={province.isoCode} value={province.isoCode}>
+                {province.name}
+              </option>
+            ))}
           </select>
+          <FieldError message={fieldErrors.province} />
         </label>
         <label className="block">
           <FieldLabel required>District</FieldLabel>
           <select
-            required
             title="Select district"
             value={roleForm.district}
-            disabled={!roleForm.provinceIso}
+            disabled={!roleForm.provinceIso || districtOptions.length === 0}
             onChange={(e) => {
               setRoleForm({
                 ...roleForm,
                 district: e.target.value,
                 city: ""
               });
+              setFieldErrors((prev) => ({ ...prev, district: "", city: "" }));
             }}
             className={SELECT_CLASS}
           >
             <option value="">{roleForm.provinceIso ? "Select district" : "Select province first"}</option>
-            {districtOptions.map((district) => <option key={district.name} value={district.name}>
-              {district.name}
-            </option>)}
+            {districtOptions.map((district) => (
+              <option key={district.name} value={district.name}>
+                {district.name}
+              </option>
+            ))}
           </select>
+          <FieldError message={fieldErrors.district} />
         </label>
         <label className="block">
           <FieldLabel required>City</FieldLabel>
           <select
-            required
             title="Select city"
             value={roleForm.city}
-            disabled={!roleForm.district}
-            onChange={(e) => setRoleForm({ ...roleForm, city: e.target.value })}
+            disabled={!roleForm.district || cityOptions.length === 0}
+            onChange={(e) => {
+              setRoleForm({ ...roleForm, city: e.target.value });
+              setFieldErrors((prev) => ({ ...prev, city: "" }));
+            }}
             className={SELECT_CLASS}
           >
             <option value="">{roleForm.district ? "Select city" : "Select district first"}</option>
-            {cityOptions.map((city) => <option key={city.name} value={city.name}>
-              {city.name}
-            </option>)}
+            {cityOptions.map((city) => (
+              <option key={city.name} value={city.name}>
+                {city.name}
+              </option>
+            ))}
           </select>
-          {roleForm.district && cityOptions.length === 0 && <span className="mt-1.5 block text-[11px] text-amber-600">No cities found for this district.</span>}
+          {roleForm.district && cityOptions.length === 0 && (
+            <span className="mt-1.5 block text-[11px] text-amber-400">
+              No cities found for this district.
+            </span>
+          )}
+          <FieldError message={fieldErrors.city} />
         </label>
       </div>
     </section>
@@ -954,101 +1253,130 @@ const StaffPage = ({ mode = "all" }) => {
         title="Permissions"
         description="Choose sidebar sections and nested actions this role can access."
       />
-      {permissionsLoading ? <p className="text-[#6b7280]">Loading sidebar permissions...</p> : sidebarPermissions.length === 0 ? <p className="text-[#6b7280]">No sidebar permissions returned.</p> : <div className="space-y-3 rounded-xl border border-[#e5e7eb] bg-white p-3 sm:p-4">
-        {sidebarPermissions.map((item) => {
-          const sectionChecked = roleForm.permissionKeys.includes(item.key);
-          const toggleSection = () => {
-            const nextKeys = toggleKey(roleForm.permissionKeys, item.key);
-            const nextSelected = { ...roleForm.selectedButtons };
-            if (!nextKeys.includes(item.key)) {
-              delete nextSelected[item.key];
-              for (const nestedKey of collectNestedButtonKeys(item.buttons)) {
-                delete nextSelected[nestedKey];
-              }
-            } else if (!nextSelected[item.key]?.length && item.buttons.length) {
-              nextSelected[item.key] = item.buttons.map((button) => button.key);
-              for (const button of item.buttons) {
-                if (button.buttons.length) {
-                  nextSelected[button.key] = button.buttons.map((child) => child.key);
+      {permissionsLoading ? (
+        <p className="text-[var(--admin-faint,#737373)]">Loading sidebar permissions...</p>
+      ) : sidebarPermissions.length === 0 ? (
+        <p className="text-[var(--admin-faint,#737373)]">No sidebar permissions returned.</p>
+      ) : (
+        <div className="space-y-3 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-input,#101216)] p-3 sm:p-4">
+          {sidebarPermissions.map((item) => {
+            const sectionChecked = roleForm.permissionKeys.includes(item.key);
+            const toggleSection = () => {
+              const nextKeys = toggleKey(roleForm.permissionKeys, item.key);
+              const nextSelected = { ...roleForm.selectedButtons };
+              if (!nextKeys.includes(item.key)) {
+                delete nextSelected[item.key];
+                for (const nestedKey of collectNestedButtonKeys(item.buttons)) {
+                  delete nextSelected[nestedKey];
+                }
+              } else if (!nextSelected[item.key]?.length && item.buttons.length) {
+                nextSelected[item.key] = item.buttons.map((button) => button.key);
+                for (const button of item.buttons) {
+                  if (button.buttons.length) {
+                    nextSelected[button.key] = button.buttons.map((child) => child.key);
+                  }
                 }
               }
-            }
-            setRoleForm({
-              ...roleForm,
-              permissionKeys: nextKeys,
-              selectedButtons: nextSelected
-            });
-          };
-          const toggleButton = (parentKey, button) => {
-            const current = roleForm.selectedButtons[parentKey] || [];
-            const nextList = toggleKey(current, button.key);
-            const nextSelected = {
-              ...roleForm.selectedButtons,
-              [parentKey]: nextList
+              setRoleForm({
+                ...roleForm,
+                permissionKeys: nextKeys,
+                selectedButtons: nextSelected
+              });
+              setFieldErrors((prev) => ({ ...prev, permissions: "" }));
             };
-            if (!nextList.includes(button.key)) {
-              delete nextSelected[button.key];
-              for (const nestedKey of collectNestedButtonKeys(button.buttons)) {
-                delete nextSelected[nestedKey];
+            const toggleButton = (parentKey, button) => {
+              const current = roleForm.selectedButtons[parentKey] || [];
+              const nextList = toggleKey(current, button.key);
+              const nextSelected = {
+                ...roleForm.selectedButtons,
+                [parentKey]: nextList
+              };
+              if (!nextList.includes(button.key)) {
+                delete nextSelected[button.key];
+                for (const nestedKey of collectNestedButtonKeys(button.buttons)) {
+                  delete nextSelected[nestedKey];
+                }
+              } else if (button.buttons.length && !nextSelected[button.key]?.length) {
+                nextSelected[button.key] = button.buttons.map((child) => child.key);
               }
-            } else if (button.buttons.length && !nextSelected[button.key]?.length) {
-              nextSelected[button.key] = button.buttons.map((child) => child.key);
-            }
-            setRoleForm({ ...roleForm, selectedButtons: nextSelected });
-          };
-          const renderButtons = (parentKey, buttons, depth) => <div
-            className={`mt-2 border-l border-[#e5e7eb] pl-2 ${depth === 0 ? "ml-5 grid grid-cols-1 sm:grid-cols-2 gap-1" : "ml-4 space-y-1"}`}
-          >
-            {buttons.map((button) => {
-              const checked = (roleForm.selectedButtons[parentKey] || []).includes(button.key);
-              return <div key={button.key} className={depth === 0 ? "" : "col-span-full"}>
+              setRoleForm({ ...roleForm, selectedButtons: nextSelected });
+            };
+            const renderButtons = (parentKey, buttons, depth) => (
+              <div
+                className={`mt-2 border-l border-[var(--admin-border,#292D35)] pl-2 ${
+                  depth === 0 ? "ml-5 grid grid-cols-1 sm:grid-cols-2 gap-1" : "ml-4 space-y-1"
+                }`}
+              >
+                {buttons.map((button) => {
+                  const checked = (roleForm.selectedButtons[parentKey] || []).includes(button.key);
+                  return (
+                    <div key={button.key} className={depth === 0 ? "" : "col-span-full"}>
+                      <label
+                        title={`Select ${button.label}`}
+                        className={`flex items-center gap-2 cursor-pointer ${
+                          depth === 0
+                            ? "text-[var(--admin-muted,#A3A3A3)]"
+                            : "text-[var(--admin-faint,#737373)] text-[11px]"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          title={`Select ${button.label}`}
+                          className="cursor-pointer accent-[#FF5A1F]"
+                          checked={checked}
+                          onChange={() => toggleButton(parentKey, button)}
+                        />
+                        <span>{button.label}</span>
+                      </label>
+                      {checked && button.buttons.length > 0
+                        ? renderButtons(button.key, button.buttons, depth + 1)
+                        : null}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+            return (
+              <div key={item.key} className="rounded-lg px-1 py-0.5">
                 <label
-                  title={`Select ${button.label}`}
-                  className={`flex items-center gap-2 cursor-pointer ${depth === 0 ? "text-[#4b5563]" : "text-[#6b7280] text-[11px]"}`}
+                  title={`Select ${item.label}`}
+                  className="flex items-center gap-2 text-[var(--admin-text,#fff)] font-semibold cursor-pointer"
                 >
                   <input
                     type="checkbox"
-                    title={`Select ${button.label}`}
+                    title={`Select ${item.label}`}
                     className="cursor-pointer accent-[#FF5A1F]"
-                    checked={checked}
-                    onChange={() => toggleButton(parentKey, button)}
+                    checked={sectionChecked}
+                    onChange={toggleSection}
                   />
-                  <span>{button.label}</span>
+                  <span>{item.label}</span>
                 </label>
-                {checked && button.buttons.length > 0 ? renderButtons(button.key, button.buttons, depth + 1) : null}
-              </div>;
-            })}
-          </div>;
-          return <div key={item.key} className="rounded-lg px-1 py-0.5">
-            <label
-              title={`Select ${item.label}`}
-              className="flex items-center gap-2 text-[#1a1d26] font-semibold cursor-pointer"
-            >
-              <input
-                type="checkbox"
-                title={`Select ${item.label}`}
-                className="cursor-pointer accent-[#FF5A1F]"
-                checked={sectionChecked}
-                onChange={toggleSection}
-              />
-              <span>{item.label}</span>
-            </label>
-            {sectionChecked && item.buttons.length > 0 ? renderButtons(item.key, item.buttons, 0) : null}
-          </div>;
-        })}
-      </div>}
+                {sectionChecked && item.buttons.length > 0
+                  ? renderButtons(item.key, item.buttons, 0)
+                  : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <FieldError message={fieldErrors.permissions} />
     </section>
 
     <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-3 pt-1">
       <button
         type="button"
-        onClick={() => isAddPage ? navigateAdmin("all_staff") : setIsModalOpen(false)}
+        onClick={() => (isAddPage ? navigateAdmin("all_staff") : setIsModalOpen(false))}
         title="Cancel"
-        className="px-4 py-2.5 rounded-xl border border-[#d1d5db] bg-white text-[#4b5563] hover:border-[#FF5A1F]/50 hover:text-[#FF5A1F] text-sm font-bold transition-colors cursor-pointer"
+        className="px-4 py-2.5 rounded-xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-elevated,#191B20)] text-[var(--admin-muted,#A3A3A3)] hover:border-[#FF5A1F]/50 hover:text-[#FF5A1F] text-sm font-bold transition-colors cursor-pointer"
       >
         Cancel
       </button>
-      <button type="submit" disabled={savingRole} title={editingRoleId ? "Update role" : "Create role"} className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FF5A1F] hover:bg-[#E04810] disabled:opacity-70 !text-white text-sm font-extrabold cursor-pointer">
+      <button
+        type="submit"
+        disabled={savingRole}
+        title={editingRoleId ? "Update role" : "Create role"}
+        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FF5A1F] hover:bg-[#E04810] disabled:opacity-70 !text-white text-sm font-extrabold cursor-pointer"
+      >
         {savingRole && <Loader2 className="w-4 h-4 animate-spin" />}
         {savingRole ? "Saving..." : editingRoleId ? "Update Role" : "Create Role"}
       </button>
@@ -1276,13 +1604,13 @@ const StaffPage = ({ mode = "all" }) => {
         </div>
       </div>
 
-      <div className="rounded-3xl border border-[#e5e7eb] bg-[#f3f4f6] shadow-[0_16px_40px_rgba(0,0,0,0.12)] min-w-0">
+      <div className="rounded-3xl border border-[var(--admin-border,#292D35)] bg-[var(--admin-elevated,#191B20)] shadow-[0_16px_40px_rgba(0,0,0,0.25)] min-w-0">
         <div className="p-4 sm:p-6 lg:p-7 space-y-5 sm:space-y-6 min-w-0">
           <div className="space-y-1">
-            <h3 className="text-lg sm:text-xl font-black text-[#1a1d26] tracking-tight font-['Outfit',sans-serif]">
+            <h3 className="text-lg sm:text-xl font-black text-[var(--admin-text,#fff)] tracking-tight font-['Outfit',sans-serif]">
               Create new role
             </h3>
-            <p className="text-[13px] text-[#6b7280] max-w-2xl leading-relaxed">
+            <p className="text-[13px] text-[var(--admin-faint,#737373)] max-w-2xl leading-relaxed">
               Fill in the details below. Domain is applied automatically from this site URL.
             </p>
           </div>
@@ -1825,7 +2153,7 @@ const StaffPage = ({ mode = "all" }) => {
       /* Add / Edit Staff Modal */
     }
     {isModalOpen && <div className="fixed inset-0 bg-black/80 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-      <div className="bg-[#191B20] border border-[#292D35] rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4 animate-in zoom-in-95 max-h-[90vh] overflow-y-auto no-scrollbar">
+      <div className="bg-[var(--admin-elevated,#191B20)] border border-[var(--admin-border,#292D35)] rounded-2xl max-w-4xl w-full p-6 shadow-2xl space-y-4 animate-in zoom-in-95 max-h-[90vh] overflow-y-auto no-scrollbar">
         <div className="flex items-center justify-between pb-3 border-b border-[#292D35]">
           <h3 className="text-base font-black text-white">
             {editingRoleId ? "Update Role" : editingStaff ? "Edit Staff Member" : "Create Role"}

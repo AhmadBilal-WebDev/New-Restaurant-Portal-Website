@@ -22,9 +22,16 @@ async function POST(request) {
 
   const baseUrl = API_BASE_URL.replace(/\/$/, "");
   const target = new URL(`${baseUrl}/api/restaurant/user/cart/sync`);
-  const frontendDomainUrl = request.nextUrl.searchParams.get("frontendDomainUrl");
+
+  const domainFromQuery = request.nextUrl.searchParams.get("frontendDomainUrl");
+  const domainFromBody =
+    body && typeof body.frontendDomainUrl === "string"
+      ? body.frontendDomainUrl.trim()
+      : "";
+  const frontendDomainUrl = (domainFromQuery || domainFromBody || "").trim();
   if (frontendDomainUrl) {
     target.searchParams.set("frontendDomainUrl", frontendDomainUrl);
+    body = { ...(body || {}), frontendDomainUrl };
   }
 
   const authHeader = request.headers.get("authorization");
