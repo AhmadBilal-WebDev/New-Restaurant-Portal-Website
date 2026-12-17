@@ -69,6 +69,8 @@ async function cartFetch({
       message: "Login required. Auth token missing.",
       cart: null,
       items: [],
+      summary: null,
+      requiresLogin: true,
       order: null
     };
   }
@@ -108,6 +110,8 @@ async function cartFetch({
       ),
       cart,
       items: mapServerCartToLocalItems(cart),
+      summary: mapCartSummary(cart),
+      requiresLogin: record.requiresLogin === true,
       order: asRecord(record.order) || asRecord(record.data?.order) || null
     };
   } catch (error) {
@@ -118,19 +122,24 @@ async function cartFetch({
       message: error instanceof Error ? error.message : "Network error",
       cart: null,
       items: [],
+      summary: null,
+      requiresLogin: false,
       order: null
     };
   }
 }
 
-/**
- * Resolve variant id from a product + selected size/name.
- */
+/** Backend cart APIs expect 24-char Mongo ObjectIds — reject synthetic catalog fallbacks. */
+function isMongoObjectId(value) {
+  return typeof value === "string" && /^[a-fA-F0-9]{24}$/.test(value.trim());
+}
+
+/** Resolve variant id from a product + selected size/name. */
 function resolveVariantId(product, selectedBun) {
   const selected = asRecord(product?.selectedVariant);
   if (selected) {
     const id = textValue(selected, ["id", "variantId", "_id"]);
-    if (id) return id;
+    if (isMongoObjectId(id)) return id;
   }
   const variants = Array.isArray(product?.variants) ? product.variants : [];
   if (selectedBun) {
@@ -140,12 +149,12 @@ function resolveVariantId(product, selectedBun) {
     });
     if (match) {
       const id = textValue(match, ["id", "variantId", "_id"]);
-      if (id) return id;
+      if (isMongoObjectId(id)) return id;
     }
   }
-  if (variants[0]) {
-    return textValue(variants[0], ["id", "variantId", "_id"]);
-  }
+  const explicit = textValue(product, ["variantId"]);
+  if (isMongoObjectId(explicit)) return explicit;
+  // Do not auto-pick variants[0] — products without a chosen variant must omit variantId.
   return "";
 }
 
@@ -297,28 +306,42 @@ function buildCartSyncPayload({ cartItems = [], branchId = "", branchName = "" }
 
 /**
  * Build POST /cart/items payload for authenticated add-to-cart.
+ * Matches Postman contract: addons[{addonId,quantity}] + extras[{extraId,quantity}].
+ * ProductDetailModal merges extras into selectedAddons with isExtra:true — split them here.
  */
 function buildAddCartItemPayload({
   product,
   quantity = 1,
   selectedBun,
   selectedAddons = [],
+  selectedExtras = [],
   specialInstructions = "",
   branchId = "",
-  branchName = ""
+  branchName = "",
+  frontendDomainUrl = getPublicFrontendDomainUrl()
 } = {}) {
   const productId =
     textValue(product, ["id", "productId", "_id"]) ||
     textValue(asRecord(product?.product), ["id", "productId"]);
   const variantId =
-    textValue(product, ["variantId"]) ||
-    resolveVariantId(product, selectedBun);
+    (isMongoObjectId(textValue(product, ["variantId"]))
+      ? textValue(product, ["variantId"])
+      : "") || resolveVariantId(product, selectedBun);
 
-  const addons = (Array.isArray(selectedAddons) ? selectedAddons : [])
+  const modifiers = [
+    ...(Array.isArray(selectedAddons) ? selectedAddons : []),
+    ...(Array.isArray(selectedExtras) ? selectedExtras : []).map((extra) => ({
+      ...extra,
+      isExtra: true
+    }))
+  ];
+
+  const addons = modifiers
+    .filter((row) => !asRecord(row)?.isExtra)
     .map((addon) => {
       const row = asRecord(addon) || {};
       const addonId = textValue(row, ["addonId", "id", "_id"]);
-      if (!addonId) return null;
+      if (!isMongoObjectId(addonId)) return null;
       return {
         addonId,
         quantity: Math.max(1, numberValue(row, ["quantity", "qty"], 1))
@@ -326,7 +349,21 @@ function buildAddCartItemPayload({
     })
     .filter(Boolean);
 
+  const extras = modifiers
+    .filter((row) => asRecord(row)?.isExtra === true)
+    .map((extra) => {
+      const row = asRecord(extra) || {};
+      const extraId = textValue(row, ["extraId", "id", "_id"]);
+      if (!isMongoObjectId(extraId)) return null;
+      return {
+        extraId,
+        quantity: Math.max(1, numberValue(row, ["quantity", "qty"], 1))
+      };
+    })
+    .filter(Boolean);
+
   const payload = {
+    frontendDomainUrl: String(frontendDomainUrl || "").trim(),
     branchId: String(branchId || "").trim(),
     branchName: String(branchName || "").trim(),
     productId,
@@ -336,12 +373,91 @@ function buildAddCartItemPayload({
 
   if (variantId) payload.variantId = variantId;
   if (addons.length) payload.addons = addons;
+  if (extras.length) payload.extras = extras;
 
   return payload;
 }
 
+/** Cart-level totals / checkout snapshot from GET /cart. */
+function mapCartSummary(cart) {
+  const record = asRecord(cart);
+  if (!record) return null;
+  const checkout = asRecord(record.checkout) || {};
+  return {
+    id: textValue(record, ["id", "_id"]),
+    merchantId: textValue(record, ["merchantId"]),
+    customerId: textValue(record, ["customerId"]),
+    branchId: textValue(record, ["branchId"]),
+    branchName: textValue(record, ["branchName"]),
+    uniqueItemsCount: numberValue(record, ["uniqueItemsCount"], 0),
+    itemsCount: numberValue(record, ["itemsCount"], 0),
+    subtotal: numberValue(record, ["subtotal"], 0),
+    taxTotal: numberValue(record, ["taxTotal"], 0),
+    grandTotal: numberValue(record, ["grandTotal"], 0),
+    currency: textValue(record, ["currency"]) || "PKR",
+    updatedAt: textValue(record, ["updatedAt"]),
+    createdAt: textValue(record, ["createdAt"]),
+    checkout: {
+      isReady: checkout.isReady === true,
+      orderMode: textValue(checkout, ["orderMode"]),
+      paymentMethod: textValue(checkout, ["paymentMethod"]),
+      selectedArea: textValue(checkout, ["selectedArea"]),
+      latitude: textValue(checkout, ["latitude"]),
+      longitude: textValue(checkout, ["longitude"]),
+      deliveryAddress: textValue(checkout, ["deliveryAddress"]),
+      deliveryFee: numberValue(checkout, ["deliveryFee"], 0),
+      discountTotal: numberValue(checkout, ["discountTotal"], 0),
+      checkoutGrandTotal: numberValue(checkout, ["checkoutGrandTotal"], 0),
+      notes: textValue(checkout, ["notes"]),
+      preparedAt: checkout.preparedAt ?? null
+    }
+  };
+}
+
+function mapCartAddon(row, index = 0) {
+  const record = asRecord(row);
+  if (!record) return null;
+  const id = textValue(record, ["addonId", "id", "_id"]) || `addon-${index}`;
+  const name = textValue(record, ["name", "title"]);
+  if (!name) return null;
+  const quantity = Math.max(1, numberValue(record, ["quantity", "qty"], 1));
+  const price = numberValue(record, ["price", "unitPrice"], 0);
+  return {
+    id,
+    addonId: isMongoObjectId(textValue(record, ["addonId", "id", "_id"]))
+      ? textValue(record, ["addonId", "id", "_id"])
+      : id,
+    name,
+    price,
+    quantity,
+    lineTotal: numberValue(record, ["lineTotal"], price * quantity)
+  };
+}
+
+function mapCartExtra(row, index = 0) {
+  const record = asRecord(row);
+  if (!record) return null;
+  const id = textValue(record, ["extraId", "id", "_id"]) || `extra-${index}`;
+  const name = textValue(record, ["name", "title"]);
+  if (!name) return null;
+  const quantity = Math.max(1, numberValue(record, ["quantity", "qty"], 1));
+  const price = numberValue(record, ["price", "unitPrice"], 0);
+  return {
+    id,
+    extraId: isMongoObjectId(textValue(record, ["extraId", "id", "_id"]))
+      ? textValue(record, ["extraId", "id", "_id"])
+      : id,
+    name,
+    price,
+    quantity,
+    lineTotal: numberValue(record, ["lineTotal"], price * quantity),
+    isExtra: true
+  };
+}
+
 /**
- * Map synced server cart into the storefront CartDrawer shape.
+ * Map GET /cart response items into the storefront CartDrawer shape.
+ * Keeps addons + extras (Postman contract) and merges them for UI with isExtra flags.
  */
 function mapServerCartToLocalItems(cart) {
   const record = asRecord(cart);
@@ -352,34 +468,50 @@ function mapServerCartToLocalItems(cart) {
     .map((raw, index) => {
       const item = asRecord(raw);
       if (!item) return null;
-      const productId = textValue(item, ["productId", "id"]);
+      // Never fall back to line `id` — that is the cart row id, not the product.
+      const productId = textValue(item, ["productId"]);
       if (!productId) return null;
 
       const variant = asRecord(item.variant) || {};
       const variantId =
         textValue(item, ["variantId"]) ||
         textValue(variant, ["variantId", "id", "_id"]);
-      const variantName = textValue(variant, ["name", "size"]) || textValue(item, ["variantName"]);
+      const variantName =
+        textValue(variant, ["name", "size"]) || textValue(item, ["variantName"]);
       const addons = (Array.isArray(item.addons) ? item.addons : [])
-        .map((addon, addonIndex) => {
-          const row = asRecord(addon);
-          if (!row) return null;
-          const id = textValue(row, ["addonId", "id", "_id"]) || `addon-${addonIndex}`;
-          const name = textValue(row, ["name", "title"]);
-          if (!name) return null;
-          return {
-            id,
-            name,
-            price: numberValue(row, ["price", "unitPrice"], 0),
-            quantity: Math.max(1, numberValue(row, ["quantity"], 1))
-          };
-        })
+        .map((addon, addonIndex) => mapCartAddon(addon, addonIndex))
+        .filter(Boolean);
+      const extras = (Array.isArray(item.extras) ? item.extras : [])
+        .map((extra, extraIndex) => mapCartExtra(extra, extraIndex))
         .filter(Boolean);
 
       const quantity = Math.max(1, numberValue(item, ["quantity"], 1));
-      const unitPrice = numberValue(item, ["unitPrice", "basePrice", "price"], 0);
-      const totalPrice = numberValue(item, ["lineTotal", "totalPrice"], unitPrice * quantity);
+      const basePrice = numberValue(item, ["basePrice"], 0);
+      const discountPrice = numberValue(item, ["discountPrice"], 0);
+      const unitPrice = numberValue(
+        item,
+        ["unitPrice", "discountPrice", "basePrice", "price"],
+        0
+      );
+      const lineSubtotal = numberValue(item, ["lineSubtotal"], 0);
+      const lineTax = numberValue(item, ["lineTax", "tax"], 0);
+      const totalPrice = numberValue(
+        item,
+        ["lineTotal", "totalPrice"],
+        lineSubtotal || unitPrice * quantity
+      );
       const lineId = textValue(item, ["id", "_id"]) || `${productId}-${index}`;
+      const selectedVariant =
+        isMongoObjectId(variantId) || variantName
+          ? {
+              id: isMongoObjectId(variantId) ? variantId : undefined,
+              variantId: isMongoObjectId(variantId) ? variantId : null,
+              name: variantName || "",
+              size: textValue(variant, ["size"]) || variantName || "",
+              portion: textValue(variant, ["portion"]),
+              price: numberValue(variant, ["price"], basePrice || unitPrice)
+            }
+          : null;
 
       return {
         cartItemId: lineId,
@@ -388,18 +520,31 @@ function mapServerCartToLocalItems(cart) {
           name: textValue(item, ["name", "productName"]),
           image: textValue(item, ["image", "imageUrl", "photo"]),
           price: unitPrice,
+          basePrice,
+          discountPrice: discountPrice || undefined,
           sku: textValue(item, ["sku"]),
           category: textValue(item, ["categoryId", "category"]),
-          slug: textValue(item, ["slug"])
+          categoryId: textValue(item, ["categoryId"]),
+          slug: textValue(item, ["slug"]),
+          selectedVariant
         },
         quantity,
         selectedBun: variantName || undefined,
         selectedCheese: undefined,
-        selectedAddons: addons,
+        selectedAddons: [...addons, ...extras],
+        selectedExtras: extras,
         specialInstructions: textValue(item, ["notes", "specialInstructions"]),
+        notes: textValue(item, ["notes", "specialInstructions"]),
         unitPrice,
+        basePrice,
+        discountPrice,
+        lineSubtotal: lineSubtotal || totalPrice,
+        lineTax,
+        tax: numberValue(item, ["tax"], lineTax),
         totalPrice,
-        variantId: variantId || undefined,
+        lineTotal: totalPrice,
+        variantId: isMongoObjectId(variantId) ? variantId : undefined,
+        variant: selectedVariant,
         serverLineId: lineId,
         serverCartSynced: true
       };
@@ -494,12 +639,26 @@ async function syncUserCart(payload, frontendDomainUrl = getPublicFrontendDomain
   };
 }
 
+/**
+ * GET /api/restaurant/user/cart?frontendDomainUrl=...
+ * Response: { success, message, requiresLogin, cart: { items, addons[], extras[], checkout, ... } }
+ */
 async function getUserCart(frontendDomainUrl = getPublicFrontendDomainUrl()) {
-  return cartFetch({
+  const domain = String(frontendDomainUrl || getPublicFrontendDomainUrl() || "").trim();
+  const result = await cartFetch({
     path: "/api/restaurant/user/cart",
     method: "GET",
-    frontendDomainUrl
+    frontendDomainUrl: domain,
+    includeDomainInQuery: true
   });
+
+  if (result.ok && !result.message) {
+    return {
+      ...result,
+      message: "Cart fetched successfully"
+    };
+  }
+  return result;
 }
 
 async function addUserCartItem(payload, frontendDomainUrl = getPublicFrontendDomainUrl()) {
@@ -679,6 +838,7 @@ export {
   checkoutUserCart,
   clearUserCart,
   getUserCart,
+  mapCartSummary,
   mapPaymentMethod,
   mapServerCartToLocalItems,
   removeUserCartItem,

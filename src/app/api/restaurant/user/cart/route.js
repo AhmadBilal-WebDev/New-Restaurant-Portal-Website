@@ -9,10 +9,28 @@ function noBase() {
   );
 }
 
-function buildTarget(request) {
+async function resolveFrontendDomainUrl(request) {
+  const fromQuery = request.nextUrl.searchParams.get("frontendDomainUrl");
+  if (fromQuery && String(fromQuery).trim()) return String(fromQuery).trim();
+
+  // Postman / some clients send { frontendDomainUrl } even on GET.
+  try {
+    const contentType = request.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const body = await request.clone().json();
+      const value = body?.frontendDomainUrl;
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  } catch {
+    // no body / invalid JSON — ignore
+  }
+  return "";
+}
+
+async function buildTarget(request) {
   const baseUrl = API_BASE_URL.replace(/\/$/, "");
   const target = new URL(`${baseUrl}/api/restaurant/user/cart`);
-  const frontendDomainUrl = request.nextUrl.searchParams.get("frontendDomainUrl");
+  const frontendDomainUrl = await resolveFrontendDomainUrl(request);
   if (frontendDomainUrl) {
     target.searchParams.set("frontendDomainUrl", frontendDomainUrl);
   }
@@ -32,7 +50,7 @@ async function GET(request) {
   if (!API_BASE_URL) return noBase();
 
   const authHeader = request.headers.get("authorization");
-  const target = buildTarget(request);
+  const target = await buildTarget(request);
 
   try {
     const response = await fetch(target.toString(), {
@@ -55,7 +73,7 @@ async function DELETE(request) {
   if (!API_BASE_URL) return noBase();
 
   const authHeader = request.headers.get("authorization");
-  const target = buildTarget(request);
+  const target = await buildTarget(request);
 
   try {
     const response = await fetch(target.toString(), {

@@ -493,6 +493,12 @@ const CustomerSite = ({ onOpenAdmin }) => {
 
   const loadAccountCart = async ({ showToast = false } = {}) => {
     const result = await getUserCart(getPublicFrontendDomainUrl());
+    if (result.requiresLogin) {
+      if (showToast) {
+        addToast("Login required", result.message || "Please sign in to load your cart.", "error");
+      }
+      return result;
+    }
     if (result.ok) {
       applyServerCartItems(result.items);
       if (showToast) {
@@ -594,15 +600,17 @@ const CustomerSite = ({ onOpenAdmin }) => {
           product: {
             ...product,
             price: basePrice,
-            selectedVariant: selectedVariant || matchedVariant || product.selectedVariant,
-            variantId
+            selectedVariant: selectedVariant || product.selectedVariant || null,
+            // Only send a real selected variant — do not invent variants[0] for simple products.
+            variantId: selectedVariant?.id || product?.variantId || undefined
           },
           quantity,
-          selectedBun: selectedBun || matchedVariant?.name,
+          selectedBun: selectedBun || selectedVariant?.name,
           selectedAddons,
           specialInstructions,
           branchId,
-          branchName
+          branchName,
+          frontendDomainUrl: getPublicFrontendDomainUrl()
         });
         const result = await addUserCartItem(payload, getPublicFrontendDomainUrl());
         if (!result.ok) {

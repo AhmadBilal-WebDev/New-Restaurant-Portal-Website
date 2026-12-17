@@ -142,7 +142,10 @@ function mapDealItem(item) {
   return {
     id: readId(itemRecord) || undefined,
     name,
+    description: readText(itemRecord, ["description", "desc"]),
     quantity,
+    unit: readText(itemRecord, ["unit", "unitType", "uom"]) || "pc",
+    maxQuantity: readNumber(itemRecord, ["maxQuantity", "maxQty"], 0) || undefined,
     price,
     image: readText(itemRecord, ["image", "imageUrl"]),
     lineTotal,
@@ -180,6 +183,7 @@ function mapDealVariant(variant, index = 0) {
     image: readText(row, ["image", "imageUrl"]),
     price: listPrice,
     discount,
+    discountType: readText(row, ["discountType"]) || "promo",
     discountPercent: readNumber(row, ["discountPercent"], discount),
     discountAmount: readNumber(row, ["discountAmount"], Math.max(0, listPrice - finalPrice)),
     finalPrice,
@@ -201,9 +205,20 @@ function mapDealAddon(addon, index = 0) {
     name,
     price: readNumber(row, ["price"], 0),
     image: readText(row, ["image", "imageUrl"]),
+    unit: readText(row, ["unit", "unitType", "uom"]) || "pc",
+    unitQuantity: readNumber(row, ["unitQuantity", "unitQty"], 1) || 1,
     isActive: readBoolean(row, ["isActive"], true),
     isRequired: readBoolean(row, ["isRequired"], false),
     maxQuantity: readNumber(row, ["maxQuantity", "maxQty"], 0) || undefined
+  };
+}
+
+function mapDealExtra(extra, index = 0) {
+  const mapped = mapDealAddon(extra, index);
+  if (!mapped) return null;
+  return {
+    ...mapped,
+    id: mapped.id?.startsWith("addon-") ? `extra-${index}` : mapped.id
   };
 }
 
@@ -237,19 +252,29 @@ function mapDeal(value) {
   const addons = (Array.isArray(record.addons) ? record.addons : [])
     .map(mapDealAddon)
     .filter(Boolean);
+  const extras = (Array.isArray(record.extras) ? record.extras : [])
+    .map(mapDealExtra)
+    .filter(Boolean);
   const legacyItems = (Array.isArray(record.items) ? record.items : [])
     .map(mapDealItem)
     .filter(Boolean);
   const primaryVariant = variants.find((variant) => variant.isActive !== false) || variants[0];
+  const hasSizeVariants = variants.length > 0;
+  const topPrice = readNumber(record, ["price", "originalPrice"], 0);
+  const topDiscount = readNumber(record, ["discount", "discountPercent"], 0);
   const originalPrice = readNumber(
     record,
-    ["originalPrice"],
-    primaryVariant?.price || 0
+    ["originalPrice", "price"],
+    hasSizeVariants ? primaryVariant?.price || 0 : topPrice
   );
   const dealPrice = readNumber(
     record,
-    ["dealPrice", "finalPrice", "price"],
-    primaryVariant?.finalPrice || primaryVariant?.price || 0
+    ["dealPrice", "finalPrice"],
+    hasSizeVariants
+      ? primaryVariant?.finalPrice || primaryVariant?.price || 0
+      : Math.round(
+          originalPrice * (1 - Math.min(100, Math.max(0, topDiscount)) / 100) * 100
+        ) / 100
   );
   const discountPercentRaw = readNumber(record, ["discountPercent", "discount"], NaN);
   const discountPercent = Number.isFinite(discountPercentRaw)
@@ -272,7 +297,7 @@ function mapDeal(value) {
     merchantId: readText(record, ["merchantId", "merchant_id"]),
     businessId: readText(record, ["bussinessId", "businessId", "business_id"]),
     branchId:
-      record.branchId === null || record.branchId === undefined
+      record.branchId === null || record.branchId === undefined || record.branchId === ""
         ? branchList[0]?.id || null
         : readText(record, ["branchId", "branch_id"]) || null,
     branches: branchList,
@@ -286,6 +311,9 @@ function mapDeal(value) {
     shortDescription: readText(record, ["shortDescription"]),
     description: readText(record, ["description"]),
     image: readText(record, ["image", "imageUrl"]),
+    price: hasSizeVariants ? primaryVariant?.price || 0 : topPrice || originalPrice,
+    discount: hasSizeVariants ? primaryVariant?.discount || 0 : topDiscount,
+    discountType: readText(record, ["discountType"]) || primaryVariant?.discountType || "promo",
     originalPrice,
     dealPrice,
     discountPercent,
@@ -294,6 +322,7 @@ function mapDeal(value) {
       (discountPercent > 0 ? `${Math.round(discountPercent)}% OFF` : ""),
     variants,
     addons,
+    extras,
     items: legacyItems.length
       ? legacyItems
       : primaryVariant?.items || [],
@@ -552,6 +581,8 @@ function mapDealToStorefrontProduct(deal) {
     items: Array.isArray(deal.items) ? deal.items : primary?.items || [],
     addons: Array.isArray(deal.addons) ? deal.addons : [],
     availableAddons: Array.isArray(deal.addons) ? deal.addons : [],
+    extras: Array.isArray(deal.extras) ? deal.extras : [],
+    availableExtras: Array.isArray(deal.extras) ? deal.extras : [],
     tags: tagKeys,
     displayTags,
     isPopular: tagKeys.includes("popular"),
@@ -584,10 +615,22 @@ function createRestaurantDeal(domain, payload) {
 }
 
 function updateRestaurantDeal(id, domain, payload) {
+  const body =
+    payload && typeof payload === "object"
+      ? {
+          ...payload,
+          frontendDomainUrl:
+            String(payload.frontendDomainUrl || domain || "").trim() || undefined
+        }
+      : payload;
+  const queryDomain = String(body?.frontendDomainUrl || domain || "").trim();
+  const query = new URLSearchParams();
+  if (queryDomain) query.set("domain", queryDomain);
+  const qs = query.toString();
   return request(
-    `/api/restaurant/deals/${encodeURIComponent(id)}?${new URLSearchParams({ domain }).toString()}`,
+    `/api/restaurant/deals/${encodeURIComponent(id)}${qs ? `?${qs}` : ""}`,
     "PUT",
-    payload
+    body
   );
 }
 

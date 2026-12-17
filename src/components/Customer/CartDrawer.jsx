@@ -172,7 +172,10 @@ const CartDrawer = ({
                     {item.selectedBun && <div>• {item.selectedBun}</div>}
                     {item.selectedCheese && <div>• {item.selectedCheese}</div>}
                     {item.selectedAddons && item.selectedAddons.length > 0 && <div className="text-[#E51B23]">
-                        + {item.selectedAddons.map((a) => a.name).join(", ")}
+                        + {item.selectedAddons.map((a) => {
+                          const qty = Math.max(1, Number(a.quantity) || 1);
+                          return qty > 1 ? `${a.name} ×${qty}` : a.name;
+                        }).join(", ")}
                       </div>}
                     {item.specialInstructions && <div className="italic text-neutral-500 truncate">
                         "{item.specialInstructions}"
