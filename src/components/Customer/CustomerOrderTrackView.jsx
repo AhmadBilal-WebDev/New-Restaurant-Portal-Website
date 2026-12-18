@@ -23,6 +23,7 @@ import { DeliveryTrackingMap } from '@/components/DeliveryTrackingMap';
 import {
   formatEtaLabel,
   getUserOrderTracking,
+  mergeTracking,
   normalizeTracking
 } from '@/shared/lib/deliveryTrackingApi';
 import {
@@ -214,10 +215,13 @@ function CustomerOrderTrackView({
       orderStatus
     );
 
+  // Seed only when switching orders — never clobber live GPS with stale order detail.
   useEffect(() => {
     if (!order) return;
     setTracking(seedTrackingFromOrder(order));
-  }, [order]);
+    setSocketLive(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: reseed on orderId only
+  }, [orderId]);
 
   useEffect(() => {
     if (!orderId || !trackingEligible) return undefined;
@@ -227,7 +231,13 @@ function CustomerOrderTrackView({
     let subscription = null;
     let pollTimer = null;
     let socketSubscribed = false;
-    let lastSocketUpdateAt = 0;
+    // Only real location broadcasts keep HTTP paused — not subscribe snapshots.
+    let lastLiveFixAt = 0;
+
+    const applyTracking = (next) => {
+      if (!next) return;
+      setTracking((prev) => mergeTracking(prev, next));
+    };
 
     const refreshHttp = async () => {
       const result = await getUserOrderTracking({
@@ -235,26 +245,22 @@ function CustomerOrderTrackView({
         frontendDomainUrl: getPublicFrontendDomainUrl()
       });
       if (!cancelled && result.ok && result.tracking) {
-        setTracking(result.tracking);
+        applyTracking(result.tracking);
       }
       return result;
     };
 
     const schedulePoll = () => {
       if (cancelled) return;
-      // Socket live + subscribed → light safety net only (~60s).
-      // Otherwise poll more often (~15s) until socket recovers.
-      const live = socketSubscribed && Date.now() - lastSocketUpdateAt < 45000;
-      const delay = live ? 60000 : 15000;
+      // Live rider fixes over socket → slow safety poll. Otherwise poll ~8s.
+      const live = socketSubscribed && Date.now() - lastLiveFixAt < 20000;
+      const delay = live ? 45000 : 8000;
       pollTimer = window.setTimeout(async () => {
         if (cancelled) return;
         if (document.visibilityState !== 'hidden') {
           const stillLive =
-            socketSubscribed && Date.now() - lastSocketUpdateAt < 45000;
-          // Skip HTTP while socket is actively delivering updates.
+            socketSubscribed && Date.now() - lastLiveFixAt < 20000;
           if (!stillLive) {
-            await refreshHttp();
-          } else if (Date.now() - lastSocketUpdateAt > 50000) {
             await refreshHttp();
           }
         }
@@ -274,7 +280,7 @@ function CustomerOrderTrackView({
         onConnectionChange: (state) => {
           if (cancelled) return;
           const live = Boolean(state?.connected && state?.ready !== false);
-          setSocketLive(live);
+          setSocketLive(live && socketSubscribed);
           if (!live) socketSubscribed = false;
         }
       });
@@ -295,23 +301,34 @@ function CustomerOrderTrackView({
           if (cancelled) return;
           socketSubscribed = ack?.success === true;
           setSocketLive(socketSubscribed);
+          // Snapshot only — does NOT count as a live location fix.
           if (ack?.tracking) {
-            lastSocketUpdateAt = Date.now();
-            setTracking(normalizeTracking(ack) || normalizeTracking(ack.tracking) || ack.tracking);
+            const normalized =
+              normalizeTracking(ack) ||
+              normalizeTracking(ack.tracking) ||
+              normalizeTracking({ tracking: ack.tracking });
+            applyTracking(normalized);
           }
         },
         onUpdate: (next) => {
           if (cancelled) return;
-          lastSocketUpdateAt = Date.now();
           socketSubscribed = true;
           setSocketLive(true);
-          setTracking(next);
+          // Count as live only when payload carries a rider fix and is not a subscribe echo.
+          if (next?._hasRiderFix && !next?._fromSubscribe) {
+            lastLiveFixAt = Date.now();
+          }
+          applyTracking(next);
         },
         onEnded: (detail) => {
           if (cancelled) return;
           socketSubscribed = false;
-          if (detail?.tracking) setTracking({ ...detail.tracking, active: false });
-          else setTracking((prev) => (prev ? { ...prev, active: false } : prev));
+          lastLiveFixAt = 0;
+          if (detail?.tracking) {
+            applyTracking({ ...detail.tracking, active: false });
+          } else {
+            setTracking((prev) => (prev ? { ...prev, active: false } : prev));
+          }
           setSocketLive(false);
         }
       });

@@ -5,9 +5,11 @@ import { loadLeaflet } from '@/shared/lib/loadLeaflet';
 import {
   AlertCircle,
   Bike,
+  Bookmark,
   Check,
   ChevronRight,
   Clock,
+  Home,
   Loader2,
   MapPin,
   Navigation,
@@ -28,10 +30,15 @@ import {
   requestCurrentPosition
 } from '@/shared/lib/geolocation';
 import { reverseGeocodeLatLng } from '@/shared/lib/reverseGeocode';
+import {
+  getUserAddresses,
+  saveUserAddress
+} from '@/shared/lib/userAddressesApi';
 
 const ENGLISH_TILE_URL =
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
 const ACCENT = "#E51B23";
+const ADDRESS_LABELS = ["Home", "Office", "Other"];
 
 function toNum(value, fallback = NaN) {
   const n = typeof value === "number" ? value : Number(value);
@@ -210,7 +217,8 @@ const LocationModal = ({
   cartCount = 0,
   onClearCart
 }) => {
-  const { config } = useRestaurant();
+  const { config, customerUser, addToast } = useRestaurant();
+  const isLoggedIn = Boolean(customerUser);
   const [publicBranches, setPublicBranches] = useState([]);
   const [loadingBranches, setLoadingBranches] = useState(false);
   const [selectedBranchId, setSelectedBranchId] = useState(
@@ -229,9 +237,16 @@ const LocationModal = ({
   const [coverage, setCoverage] = useState(null);
   const [showCartWarning, setShowCartWarning] = useState(false);
   const [pendingBranchId, setPendingBranchId] = useState(null);
+  const [pendingSavedAddress, setPendingSavedAddress] = useState(null);
   const [gpsSecureContext, setGpsSecureContext] = useState(true);
   const [resolvedPlaceName, setResolvedPlaceName] = useState("");
   const [isConfirming, setIsConfirming] = useState(false);
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [loadingSavedAddresses, setLoadingSavedAddresses] = useState(false);
+  const [selectedSavedAddressId, setSelectedSavedAddressId] = useState("");
+  const [saveAddressOnConfirm, setSaveAddressOnConfirm] = useState(true);
+  const [saveAddressLabel, setSaveAddressLabel] = useState("Home");
+  const [saveAddressNotes, setSaveAddressNotes] = useState("");
   const addressSuggestTimerRef = useRef(null);
   const addressBlurTimerRef = useRef(null);
   const skipNextAddressSuggestRef = useRef(false);
@@ -294,6 +309,10 @@ const LocationModal = ({
     setShowAddressSuggestions(false);
     setResolvedPlaceName(currentSelection?.locationLabel || "");
     setGpsSecureContext(isGeolocationSecureContext());
+    setSelectedSavedAddressId("");
+    setSaveAddressOnConfirm(true);
+    setSaveAddressLabel("Home");
+    setSaveAddressNotes("");
   }, [
     isOpen,
     currentSelection?.branchId,
@@ -302,6 +321,30 @@ const LocationModal = ({
     currentSelection?.longitude,
     currentSelection?.locationLabel
   ]);
+
+  useEffect(() => {
+    if (!isOpen || !isLoggedIn) {
+      setSavedAddresses([]);
+      setLoadingSavedAddresses(false);
+      return;
+    }
+    let cancelled = false;
+    async function loadSaved() {
+      setLoadingSavedAddresses(true);
+      const result = await getUserAddresses(getPublicFrontendDomainUrl());
+      if (cancelled) return;
+      setLoadingSavedAddresses(false);
+      if (result.ok) {
+        setSavedAddresses(result.addresses || []);
+      } else {
+        setSavedAddresses([]);
+      }
+    }
+    void loadSaved();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isLoggedIn, customerUser?.id]);
 
   useEffect(() => {
     return () => {
@@ -356,11 +399,12 @@ const LocationModal = ({
   );
 
   const applyUserLocation = useCallback(
-    async (lat, lng, placeLabel = "") => {
+    async (lat, lng, placeLabel = "", { clearSavedSelection = true } = {}) => {
       const latStr = String(lat);
       const lngStr = String(lng);
       setUserLat(latStr);
       setUserLng(lngStr);
+      if (clearSavedSelection) setSelectedSavedAddressId("");
 
       let label = String(placeLabel || "").trim();
       if (!label) {
@@ -397,6 +441,7 @@ const LocationModal = ({
   const handleSelectBranchWithCartCheck = (branchId) => {
     if (cartCount > 0 && branchId !== currentSelection?.branchId) {
       setPendingBranchId(branchId);
+      setPendingSavedAddress(null);
       setShowCartWarning(true);
       return;
     }
@@ -404,12 +449,17 @@ const LocationModal = ({
   };
 
   const handleConfirmCartWarning = () => {
+    const saved = pendingSavedAddress;
     if (pendingBranchId) {
       onClearCart?.();
       applyBranchChange(pendingBranchId);
     }
     setShowCartWarning(false);
     setPendingBranchId(null);
+    setPendingSavedAddress(null);
+    if (saved) {
+      void handleSelectSavedAddress(saved, { skipCartCheck: true });
+    }
   };
 
   const handleDetectLocation = async () => {
@@ -544,6 +594,48 @@ const LocationModal = ({
     await fetchAddressSuggestions(addressQuery, { selectFirst: true });
   };
 
+  const handleSelectSavedAddress = async (
+    address,
+    { skipCartCheck = false } = {}
+  ) => {
+    if (!address?.id) return;
+    const branchId = address.branchId || selectedBranchId;
+    if (!branchId) return;
+
+    if (
+      !skipCartCheck &&
+      cartCount > 0 &&
+      branchId !== currentSelection?.branchId &&
+      branchId !== selectedBranchId
+    ) {
+      setPendingBranchId(branchId);
+      setPendingSavedAddress(address);
+      setShowCartWarning(true);
+      return;
+    }
+
+    setSelectedSavedAddressId(address.id);
+    setSelectedBranchId(branchId);
+    setSaveAddressOnConfirm(false);
+    setSaveAddressLabel(address.label || "Home");
+    setSaveAddressNotes(address.notes || "");
+    skipNextAddressSuggestRef.current = true;
+    const place =
+      address.locationLabel ||
+      address.selectedArea ||
+      address.deliveryAddress ||
+      "";
+    setAddressQuery(place);
+    setAddressSuggestions([]);
+    setShowAddressSuggestions(false);
+
+    if (address.latitude && address.longitude) {
+      await applyUserLocation(address.latitude, address.longitude, place, {
+        clearSavedSelection: false
+      });
+    }
+  };
+
   const hasCustomerLocation = Boolean(userLat && userLng);
   // Delivery + Pick-up both require customer pin (GPS / search / map).
   // Delivery also requires in-coverage; pick-up only needs a valid location pin.
@@ -571,22 +663,62 @@ const LocationModal = ({
         }
       }
 
+      const selectedArea =
+        placeName ||
+        addressQuery.trim() ||
+        activeBranch.city ||
+        activeBranch.area ||
+        activeBranch.name;
+      const locationLabel = placeName || addressQuery.trim() || "";
+
       const selection = {
         branchId: selectedBranchId,
         branchName: activeBranch.name,
-        // Customer pin address from lat/lng — not branch city name.
-        selectedArea:
-          placeName ||
-          addressQuery.trim() ||
-          activeBranch.city ||
-          activeBranch.area ||
-          activeBranch.name,
-        locationLabel: placeName || addressQuery.trim() || "",
+        selectedArea,
+        locationLabel,
         orderMode,
         latitude: userLat || "",
         longitude: userLng || "",
-        allowed: orderMode === "pickup" ? true : coverage?.allowed === true
+        allowed: orderMode === "pickup" ? true : coverage?.allowed === true,
+        savedAddressId: selectedSavedAddressId || ""
       };
+
+      if (
+        isLoggedIn &&
+        saveAddressOnConfirm &&
+        !selectedSavedAddressId &&
+        userLat &&
+        userLng
+      ) {
+        const saveResult = await saveUserAddress({
+          frontendDomainUrl: getPublicFrontendDomainUrl(),
+          branchId: selectedBranchId,
+          branchName: activeBranch.name,
+          latitude: userLat,
+          longitude: userLng,
+          selectedArea,
+          locationLabel,
+          label: saveAddressLabel || "Home",
+          isDefault: savedAddresses.length === 0,
+          notes: saveAddressNotes.trim()
+        });
+          if (saveResult.ok) {
+          selection.savedAddressId = saveResult.address?.id || "";
+          setSavedAddresses(saveResult.addresses || []);
+          addToast?.(
+            "Address Saved",
+            saveResult.message || "Delivery address saved for next time.",
+            "success"
+          );
+        } else if (!saveResult.requiresLogin) {
+          addToast?.(
+            "Save Failed",
+            saveResult.message || "Could not save address.",
+            "error"
+          );
+        }
+      }
+
       writeLocationSession(selection);
       onSelectBranch(selection);
       onClose();
@@ -638,6 +770,7 @@ const LocationModal = ({
                 onClick={() => {
                   setShowCartWarning(false);
                   setPendingBranchId(null);
+                  setPendingSavedAddress(null);
                 }}
                 className="flex-1 rounded-2xl border border-[#EEE7DC] py-2.5 text-xs font-bold text-neutral-700"
               >
@@ -854,6 +987,75 @@ const LocationModal = ({
                 </button>
               </div>
 
+              {isLoggedIn ? (
+                <div className="space-y-2 rounded-xl border border-[#E9E2D8] bg-white p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-neutral-800">
+                      <Bookmark className="h-3.5 w-3.5 text-[#E51B23]" />
+                      Saved addresses
+                    </p>
+                    {loadingSavedAddresses ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E51B23]" />
+                    ) : (
+                      <span className="text-[11px] font-semibold text-[#777]">
+                        {savedAddresses.length}
+                      </span>
+                    )}
+                  </div>
+                  {!loadingSavedAddresses && savedAddresses.length === 0 ? (
+                    <p className="text-[11px] text-[#777]">
+                      No saved addresses yet. Set a pin below and save it when you confirm.
+                    </p>
+                  ) : null}
+                  {savedAddresses.length > 0 ? (
+                    <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                      {savedAddresses.map((address) => {
+                        const selected = address.id === selectedSavedAddressId;
+                        return (
+                          <button
+                            key={address.id}
+                            type="button"
+                            onClick={() => void handleSelectSavedAddress(address)}
+                            className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2.5 text-left transition-all ${
+                              selected
+                                ? "border-[#E51B23] bg-[#FFF9EF] ring-1 ring-[#E51B23]/20"
+                                : "border-[#EEE7DC] bg-[#FAF6F0] hover:border-[#E51B23]/40"
+                            }`}
+                          >
+                            <Home className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E51B23]" />
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-extrabold text-[#191919]">
+                                  {address.label || "Address"}
+                                </span>
+                                {address.isDefault ? (
+                                  <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                    Default
+                                  </span>
+                                ) : null}
+                              </span>
+                              <span className="mt-0.5 block truncate text-[11px] text-[#555]">
+                                {address.locationLabel ||
+                                  address.selectedArea ||
+                                  address.deliveryAddress}
+                              </span>
+                              {address.branchName ? (
+                                <span className="mt-0.5 block text-[10px] font-semibold text-[#777]">
+                                  {address.branchName}
+                                </span>
+                              ) : null}
+                            </span>
+                            {selected ? (
+                              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E51B23]" />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               {!gpsSecureContext ? (
                 <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] font-semibold text-amber-900">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -990,6 +1192,47 @@ const LocationModal = ({
                       ? coverage.message || "OK — we can serve this location."
                       : coverage.message || "Out of service / address location not found."}
                   </span>
+                </div>
+              ) : null}
+
+              {isLoggedIn && !selectedSavedAddressId && hasCustomerLocation ? (
+                <div className="space-y-2 rounded-xl border border-[#E9E2D8] bg-white p-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-[#191919]">
+                    <input
+                      type="checkbox"
+                      checked={saveAddressOnConfirm}
+                      onChange={(e) => setSaveAddressOnConfirm(e.target.checked)}
+                      className="h-4 w-4 rounded border-[#CCC] text-[#E51B23] focus:ring-[#E51B23]"
+                    />
+                    Save this address for next time
+                  </label>
+                  {saveAddressOnConfirm ? (
+                    <>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ADDRESS_LABELS.map((label) => (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => setSaveAddressLabel(label)}
+                            className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition-all ${
+                              saveAddressLabel === label
+                                ? "bg-[#E51B23] text-white"
+                                : "border border-[#E9E2D8] bg-[#FAF6F0] text-[#555]"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={saveAddressNotes}
+                        onChange={(e) => setSaveAddressNotes(e.target.value)}
+                        placeholder="Notes (optional) — e.g. Gate 2 pe call karna"
+                        className="w-full rounded-xl border border-[#E9E2D8] bg-[#FAF6F0] px-3 py-2 text-xs text-[#191919] focus:border-[#E51B23] focus:bg-white focus:outline-none"
+                      />
+                    </>
+                  ) : null}
                 </div>
               ) : null}
             </div>

@@ -124,6 +124,33 @@ function mapNavigation(raw) {
   };
 }
 
+/** Merge a live socket/HTTP patch into existing tracking without wiping coords. */
+function mergeTracking(prev, next) {
+  if (!next) return prev || null;
+  if (!prev) return next;
+  return {
+    ...prev,
+    ...next,
+    assignedRiderId: next.assignedRiderId || prev.assignedRiderId,
+    assignedRiderName: next.assignedRiderName || prev.assignedRiderName,
+    assignedRiderImage: next.assignedRiderImage || prev.assignedRiderImage,
+    customerName: next.customerName || prev.customerName,
+    customerImage: next.customerImage || prev.customerImage,
+    branchName: next.branchName || prev.branchName,
+    branchImage: next.branchImage || prev.branchImage,
+    riderLocation: next.riderLocation || prev.riderLocation,
+    destination: next.destination || prev.destination,
+    pickup: next.pickup || prev.pickup,
+    route: next.route || prev.route,
+    navigation: next.navigation?.googleMaps
+      ? next.navigation
+      : prev.navigation || next.navigation,
+    socket: next.socket?.subscribeEvent ? next.socket : prev.socket || next.socket,
+    clientHints: next.clientHints || prev.clientHints,
+    active: typeof next.active === "boolean" ? next.active : prev.active
+  };
+}
+
 /** Normalize backend tracking payload (REST or socket). */
 function normalizeTracking(payload) {
   const root = asRecord(payload) || {};
@@ -136,13 +163,28 @@ function normalizeTracking(payload) {
   const orderId =
     textValue(tracking, ["orderId", "id", "_id"]) ||
     textValue(root, ["orderId", "id"]);
-  if (!orderId && !asRecord(tracking.riderLocation) && !asRecord(tracking.destination)) {
+
+  // Flat location_update payloads: { orderId, latitude, longitude, ... }
+  const flatRiderPoint =
+    mapPoint(tracking.riderLocation) ||
+    mapPoint(tracking.location) ||
+    mapPoint(asRecord(tracking.coords)) ||
+    (Number.isFinite(numberValue(tracking, ["latitude", "lat"])) &&
+    Number.isFinite(numberValue(tracking, ["longitude", "lng", "lon"]))
+      ? mapPoint(tracking)
+      : null) ||
+    (Number.isFinite(numberValue(root, ["latitude", "lat"])) &&
+    Number.isFinite(numberValue(root, ["longitude", "lng", "lon"]))
+      ? mapPoint(root)
+      : null);
+
+  if (!orderId && !flatRiderPoint && !asRecord(tracking.destination)) {
     return null;
   }
 
-  const riderLocation = mapPoint(tracking.riderLocation || tracking.location);
-  const destination = mapPoint(tracking.destination);
-  const pickup = mapPoint(tracking.pickup);
+  const riderLocation = flatRiderPoint;
+  const destination = mapPoint(tracking.destination) || mapPoint(root.destination);
+  const pickup = mapPoint(tracking.pickup) || mapPoint(root.pickup);
   const route = mapRoute(tracking.route || tracking.deliveryRoute);
 
   return {
@@ -440,6 +482,7 @@ export {
   getOrderTracking,
   getUserOrderTracking,
   haversineMeters,
+  mergeTracking,
   normalizeTracking,
   shouldPublishLocation,
   updateOrderTrackingLocation

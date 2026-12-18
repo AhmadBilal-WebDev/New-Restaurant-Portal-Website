@@ -1445,6 +1445,28 @@ const CustomerSite = ({ onOpenAdmin }) => {
           }
         }}
         onExploreMenu={() => scrollToSection("menu-section")}
+        onAddAddress={() => setIsLocationModalOpen(true)}
+        onUseAddress={(address) => {
+          if (!address) return;
+          handleSelectBranch({
+            branchId: address.branchId,
+            branchName: address.branchName,
+            selectedArea:
+              address.selectedArea ||
+              address.locationLabel ||
+              address.deliveryAddress ||
+              "",
+            locationLabel:
+              address.locationLabel ||
+              address.selectedArea ||
+              address.deliveryAddress ||
+              "",
+            orderMode: branchSelection?.orderMode || "delivery",
+            latitude: address.latitude || "",
+            longitude: address.longitude || "",
+            savedAddressId: address.id || ""
+          });
+        }}
       />
     </div>;
 };

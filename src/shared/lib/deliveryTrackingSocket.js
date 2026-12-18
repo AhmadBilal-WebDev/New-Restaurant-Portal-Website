@@ -1,7 +1,7 @@
 import { io } from "socket.io-client";
 import { getFrontendDomainUrl, getPublicFrontendDomainUrl } from "./catalogApi";
 import { readCustomerToken } from "./customerAuthApi";
-import { normalizeTracking } from "./deliveryTrackingApi";
+import { mergeTracking, normalizeTracking } from "./deliveryTrackingApi";
 import { getOwnerSession } from "./ownerSession";
 
 const DELIVERY_TRACKING_UPDATE_EVENT = "ros-delivery-tracking-update";
@@ -282,6 +282,14 @@ function extractTrackingFromSocketPayload(raw) {
   return normalizeTracking(raw);
 }
 
+function payloadHasRiderFix(tracking) {
+  return Boolean(
+    tracking?.riderLocation &&
+      Number.isFinite(Number(tracking.riderLocation.latitude)) &&
+      Number.isFinite(Number(tracking.riderLocation.longitude))
+  );
+}
+
 /**
  * Subscribe to live updates for one order.
  * Uses ack on delivery:tracking:subscribe. Returns { unsubscribe, subscribed }.
@@ -322,14 +330,25 @@ function subscribeOrderTracking(
     settleSubscribe = resolve;
   });
 
-  const handleUpdate = (raw) => {
+  const handleUpdate = (raw, { fromSubscribe = false } = {}) => {
     const tracking = extractTrackingFromSocketPayload(raw);
     if (!tracking) return;
     const tid = tracking.orderId || textValue(asRecord(raw), ["orderId"]);
     if (tid && tid !== orderId) return;
-    const merged = { ...tracking, orderId: tracking.orderId || orderId };
+    const merged = {
+      ...tracking,
+      orderId: tracking.orderId || orderId,
+      // Mark whether this was a live fix vs subscribe snapshot ( fore HTTP fallback logic).
+      _fromSubscribe: fromSubscribe === true,
+      _hasRiderFix: payloadHasRiderFix(tracking)
+    };
     if (broadcast) emitBrowserTrackingUpdate(merged);
     onUpdate?.(merged);
+  };
+
+  const handleLocation = (raw) => {
+    // Rider publish / room broadcast often uses delivery:location (not delivery:tracking).
+    handleUpdate(raw, { fromSubscribe: false });
   };
 
   const handleEnded = (raw) => {
@@ -353,11 +372,20 @@ function subscribeOrderTracking(
     const row = asRecord(raw) || {};
     if (row.success === false) return;
     subscribed = true;
-    if (row.tracking) handleUpdate(row);
-    onSubscribeResult?.({ success: true, tracking: row.tracking || null, raw: row });
+    if (row.tracking) handleUpdate(row, { fromSubscribe: true });
+    onSubscribeResult?.({
+      success: true,
+      tracking: row.tracking || null,
+      raw: row,
+      fromSubscribe: true
+    });
   };
 
   socket.on(events.updateEvent, handleUpdate);
+  // Critical: location broadcasts often use a separate event from full tracking snapshots.
+  if (events.locationEvent && events.locationEvent !== events.updateEvent) {
+    socket.on(events.locationEvent, handleLocation);
+  }
   socket.on(events.endedEvent, handleEnded);
   socket.on(events.subscribedEvent, handleSubscribed);
 
@@ -368,11 +396,12 @@ function subscribeOrderTracking(
         const row = asRecord(ack) || {};
         const ok = row.success !== false && ack !== false;
         subscribed = ok;
-        if (ok && row.tracking) handleUpdate(row);
+        if (ok && row.tracking) handleUpdate(row, { fromSubscribe: true });
         onSubscribeResult?.({
           success: ok,
           tracking: row.tracking || null,
-          raw: row
+          raw: row,
+          fromSubscribe: true
         });
         settleSubscribe?.(ok);
         settleSubscribe = null;
@@ -413,6 +442,9 @@ function subscribeOrderTracking(
       socket.off("connect", emitSubscribe);
       socket.off("socket:ready", emitSubscribe);
       socket.off(events.updateEvent, handleUpdate);
+      if (events.locationEvent && events.locationEvent !== events.updateEvent) {
+        socket.off(events.locationEvent, handleLocation);
+      }
       socket.off(events.endedEvent, handleEnded);
       socket.off(events.subscribedEvent, handleSubscribed);
     }

@@ -15,10 +15,13 @@ import {
   LogOut,
   MapPin,
   Package,
+  Pencil,
   ShoppingBag,
+  Star,
   Trash2,
   User,
-  Wallet
+  Wallet,
+  X
 } from "lucide-react";
 import { useRestaurant } from '@/contexts/RestaurantContext';
 import {
@@ -30,6 +33,11 @@ import {
 } from '@/shared/lib/customerAuthApi';
 import { getPublicFrontendDomainUrl } from '@/shared/lib/catalogApi';
 import { getUserOrderById, getUserOrders } from '@/shared/lib/userOrdersApi';
+import {
+  deleteUserAddress,
+  getUserAddresses,
+  updateUserAddress
+} from '@/shared/lib/userAddressesApi';
 import { CUSTOMER_ORDER_UPDATE_EVENT } from '@/shared/lib/customerRealtime';
 import {
   ensureUnlockListeners,
@@ -37,6 +45,8 @@ import {
   unlockOrderAlertSound
 } from '@/shared/lib/orderAlertSound';
 import { CustomerOrderTrackView } from '@/components/Customer/CustomerOrderTrackView';
+
+const ADDRESS_LABELS = ["Home", "Office", "Other"];
 
 const NAV = [
   { id: "home", label: "Home", icon: Home },
@@ -953,6 +963,333 @@ function PlaceholderPanel({ title, subtitle, icon: Icon }) {
   );
 }
 
+function AddressesPanel({ onUseAddress, onAddAddress }) {
+  const { addToast } = useRestaurant();
+  const [addresses, setAddresses] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState("");
+  const [editingId, setEditingId] = useState("");
+  const [editLabel, setEditLabel] = useState("Home");
+  const [editNotes, setEditNotes] = useState("");
+  const [editDefault, setEditDefault] = useState(false);
+
+  const loadAddresses = async () => {
+    setLoading(true);
+    const result = await getUserAddresses(getPublicFrontendDomainUrl());
+    setLoading(false);
+    if (result.ok) {
+      setAddresses(result.addresses || []);
+      return;
+    }
+    setAddresses([]);
+    if (!result.requiresLogin) {
+      addToast("Addresses", result.message || "Could not load addresses.", "error");
+    }
+  };
+
+  useEffect(() => {
+    void loadAddresses();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const startEdit = (address) => {
+    setEditingId(address.id);
+    setEditLabel(address.label || "Home");
+    setEditNotes(address.notes || "");
+    setEditDefault(Boolean(address.isDefault));
+  };
+
+  const cancelEdit = () => {
+    setEditingId("");
+    setEditLabel("Home");
+    setEditNotes("");
+    setEditDefault(false);
+  };
+
+  const handleSaveEdit = async (address) => {
+    if (!address?.id || busyId) return;
+    setBusyId(address.id);
+    const result = await updateUserAddress(address.id, {
+      ...address,
+      label: editLabel || "Home",
+      notes: editNotes.trim(),
+      isDefault: editDefault,
+      frontendDomainUrl: getPublicFrontendDomainUrl()
+    });
+    setBusyId("");
+    if (!result.ok) {
+      addToast("Update failed", result.message || "Could not update address.", "error");
+      return;
+    }
+    setAddresses(result.addresses?.length ? result.addresses : addresses.map((row) =>
+      row.id === address.id
+        ? {
+            ...row,
+            ...(result.address || {}),
+            label: editLabel || "Home",
+            notes: editNotes.trim(),
+            isDefault: editDefault
+          }
+        : editDefault
+          ? { ...row, isDefault: false }
+          : row
+    ));
+    cancelEdit();
+    addToast("Address updated", result.message || "Saved changes.", "success");
+  };
+
+  const handleSetDefault = async (address) => {
+    if (!address?.id || address.isDefault || busyId) return;
+    setBusyId(address.id);
+    const result = await updateUserAddress(address.id, {
+      ...address,
+      isDefault: true,
+      frontendDomainUrl: getPublicFrontendDomainUrl()
+    });
+    setBusyId("");
+    if (!result.ok) {
+      addToast("Update failed", result.message || "Could not set default.", "error");
+      return;
+    }
+    if (result.addresses?.length) {
+      setAddresses(result.addresses);
+    } else {
+      setAddresses((prev) =>
+        prev.map((row) => ({
+          ...row,
+          isDefault: row.id === address.id
+        }))
+      );
+    }
+    addToast("Default address", "This address is now your default.", "success");
+  };
+
+  const handleDelete = async (address) => {
+    if (!address?.id || busyId) return;
+    const confirmed = window.confirm(`Delete "${address.label || "address"}"?`);
+    if (!confirmed) return;
+    setBusyId(address.id);
+    const result = await deleteUserAddress(address.id, getPublicFrontendDomainUrl());
+    setBusyId("");
+    if (!result.ok) {
+      addToast("Delete failed", result.message || "Could not delete address.", "error");
+      return;
+    }
+    setAddresses(
+      result.addresses?.length
+        ? result.addresses
+        : addresses.filter((row) => row.id !== address.id)
+    );
+    if (editingId === address.id) cancelEdit();
+    addToast("Address deleted", result.message || "Address removed.", "success");
+  };
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-['Outfit'] text-2xl font-black tracking-tight text-[#191919] sm:text-[28px]">
+            My Addresses
+          </h1>
+          <p className="mt-1 text-sm text-[#777]">
+            {loading ? "Loading..." : `${addresses.length} saved delivery location${addresses.length === 1 ? "" : "s"}`}
+          </p>
+        </div>
+        {onAddAddress ? (
+          <button
+            type="button"
+            onClick={onAddAddress}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#E51B23] px-4 py-2.5 text-xs font-extrabold text-white"
+          >
+            <MapPin className="h-3.5 w-3.5" />
+            Add via map
+          </button>
+        ) : null}
+      </div>
+
+      {loading ? (
+        <div className="mt-10 flex items-center justify-center gap-2 py-16 text-sm font-semibold text-[#777]">
+          <Loader2 className="h-5 w-5 animate-spin text-[#E51B23]" />
+          Loading addresses...
+        </div>
+      ) : addresses.length === 0 ? (
+        <div className="mt-10 flex flex-col items-center rounded-2xl border border-dashed border-[#E5E5E5] bg-[#FAFAFA] px-6 py-14 text-center">
+          <MapPin className="mb-3 h-10 w-10 text-[#E51B23]" />
+          <h3 className="font-['Outfit'] text-lg font-black text-[#191919]">No saved addresses</h3>
+          <p className="mt-1 max-w-sm text-sm text-[#777]">
+            Confirm a delivery location while logged in to save it here for quick reuse.
+          </p>
+          {onAddAddress ? (
+            <button
+              type="button"
+              onClick={onAddAddress}
+              className="mt-5 cursor-pointer rounded-xl bg-[#E51B23] px-6 py-3 text-sm font-extrabold text-white"
+            >
+              Choose location
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <div className="mt-6 space-y-3">
+          {addresses.map((address) => {
+            const isBusy = busyId === address.id;
+            const isEditing = editingId === address.id;
+            return (
+              <div
+                key={address.id}
+                className="rounded-2xl border border-[#EAEAEA] bg-white p-4 transition hover:border-[#E51B23]/25"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FFF1F1] text-[#E51B23]">
+                    <Home className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-['Outfit'] text-base font-black text-[#191919]">
+                        {address.label || "Address"}
+                      </h3>
+                      {address.isDefault ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                          <Star className="h-3 w-3" />
+                          Default
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 text-sm font-semibold text-[#444]">
+                      {address.locationLabel ||
+                        address.selectedArea ||
+                        address.deliveryAddress ||
+                        "—"}
+                    </p>
+                    {address.branchName ? (
+                      <p className="mt-0.5 text-xs text-[#777]">{address.branchName}</p>
+                    ) : null}
+                    {address.notes ? (
+                      <p className="mt-1 text-xs text-[#666]">Note: {address.notes}</p>
+                    ) : null}
+
+                    {isEditing ? (
+                      <div className="mt-3 space-y-2 rounded-xl border border-[#EEE7DC] bg-[#FAF6F0] p-3">
+                        <div className="flex flex-wrap gap-1.5">
+                          {ADDRESS_LABELS.map((label) => (
+                            <button
+                              key={label}
+                              type="button"
+                              onClick={() => setEditLabel(label)}
+                              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
+                                editLabel === label
+                                  ? "bg-[#E51B23] text-white"
+                                  : "border border-[#E9E2D8] bg-white text-[#555]"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          value={editNotes}
+                          onChange={(e) => setEditNotes(e.target.value)}
+                          placeholder="Delivery notes"
+                          className="w-full rounded-xl border border-[#E9E2D8] bg-white px-3 py-2 text-xs text-[#191919] focus:border-[#E51B23] focus:outline-none"
+                        />
+                        <label className="flex items-center gap-2 text-xs font-semibold text-[#444]">
+                          <input
+                            type="checkbox"
+                            checked={editDefault}
+                            onChange={(e) => setEditDefault(e.target.checked)}
+                            className="h-4 w-4 rounded border-[#CCC] text-[#E51B23]"
+                          />
+                          Set as default
+                        </label>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={cancelEdit}
+                            className="flex-1 rounded-xl border border-[#E9E2D8] bg-white py-2 text-xs font-bold text-[#555]"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleSaveEdit(address)}
+                            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#191919] py-2 text-xs font-bold text-white disabled:opacity-50"
+                          >
+                            {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {onUseAddress ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => onUseAddress(address)}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#E51B23] px-3 py-2 text-[11px] font-extrabold text-white disabled:opacity-50"
+                          >
+                            <MapPin className="h-3.5 w-3.5" />
+                            Use this
+                          </button>
+                        ) : null}
+                        {!address.isDefault ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleSetDefault(address)}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#EAEAEA] px-3 py-2 text-[11px] font-bold text-[#555] disabled:opacity-50"
+                          >
+                            <Star className="h-3.5 w-3.5" />
+                            Default
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => startEdit(address)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#EAEAEA] px-3 py-2 text-[11px] font-bold text-[#555] disabled:opacity-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleDelete(address)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-100 px-3 py-2 text-[11px] font-bold text-red-600 disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                          Delete
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {isEditing ? (
+                    <button
+                      type="button"
+                      onClick={cancelEdit}
+                      className="rounded-full p-1 text-[#888] hover:bg-[#F5F5F5]"
+                      aria-label="Close edit"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CustomerAccountPage({
   isOpen,
   onClose,
@@ -961,7 +1298,9 @@ function CustomerAccountPage({
   onSelectProduct,
   onQuickAdd,
   onReorder,
-  onExploreMenu
+  onExploreMenu,
+  onUseAddress,
+  onAddAddress
 }) {
   const { customerUser, logoutCustomerUser, wishlist, orders } = useRestaurant();
   const [section, setSection] = useState(initialSection);
@@ -1155,10 +1494,15 @@ function CustomerAccountPage({
             />
           ) : null}
           {section === "addresses" ? (
-            <PlaceholderPanel
-              title="My Addresses"
-              subtitle="Saved delivery locations"
-              icon={MapPin}
+            <AddressesPanel
+              onUseAddress={(address) => {
+                onClose();
+                onUseAddress?.(address);
+              }}
+              onAddAddress={() => {
+                onClose();
+                onAddAddress?.();
+              }}
             />
           ) : null}
           {section === "loyalty" ? (
