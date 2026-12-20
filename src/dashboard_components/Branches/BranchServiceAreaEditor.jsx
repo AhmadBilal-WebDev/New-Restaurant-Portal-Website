@@ -2,13 +2,21 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Eraser, MousePointerClick, Undo2 } from "lucide-react";
-import { loadLeaflet } from '@/shared/lib/loadLeaflet';
+import { loadGoogleMaps } from '@/shared/lib/loadGoogleMaps';
+import {
+  createHtmlOverlay,
+  createMap,
+  destroyMap,
+  fitMapToPoints,
+  toPath,
+  triggerMapResize,
+  upsertLabeledDot
+} from '@/shared/lib/googleMapHelpers';
 
 const ACCENT = "#FF5A1F";
-const ENGLISH_TILE_URL =
-  "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
 
 function toNum(value, fallback = NaN) {
+  if (value === "" || value === null || value === undefined) return fallback;
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -40,6 +48,11 @@ function radiusToPolygon(lat, lng, radiusKm, steps = 32) {
   return points;
 }
 
+function clearVertexOverlays(list) {
+  (list || []).forEach((overlay) => overlay?.setMap?.(null));
+  return [];
+}
+
 function BranchServiceAreaEditor({
   branchName = "Restaurant",
   latitude,
@@ -51,17 +64,18 @@ function BranchServiceAreaEditor({
 }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
+  const mapsRef = useRef(null);
   const pinRef = useRef(null);
   const circleRef = useRef(null);
   const polygonRef = useRef(null);
-  const vertexLayerRef = useRef(null);
+  const vertexOverlaysRef = useRef([]);
   const valueRef = useRef({ radiusKm, polygon });
   const onChangeRef = useRef(onChange);
   const drawModeRef = useRef(false);
   const fittedRef = useRef(false);
-  const leafletRef = useRef(null);
   const [drawMode, setDrawMode] = useState(false);
-  const [leafletReady, setLeafletReady] = useState(false);
+  const [mapsReady, setMapsReady] = useState(false);
+  const [mapError, setMapError] = useState("");
 
   const lat = toNum(latitude);
   const lng = toNum(longitude);
@@ -81,53 +95,46 @@ function BranchServiceAreaEditor({
 
   useEffect(() => {
     let cancelled = false;
-    void loadLeaflet().then((L) => {
-      if (cancelled) return;
-      leafletRef.current = L;
-      setLeafletReady(true);
-    });
+    void loadGoogleMaps()
+      .then((maps) => {
+        if (cancelled) return;
+        mapsRef.current = maps;
+        setMapsReady(true);
+      })
+      .catch((error) => {
+        if (!cancelled) setMapError(error?.message || "Could not load Google Maps.");
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
   useEffect(() => {
-    if (!leafletReady || !leafletRef.current) return;
+    if (!mapsReady || !mapsRef.current) return;
     if (!containerRef.current || mapRef.current) return;
     if (!hasPin) return;
 
-    const L = leafletRef.current;
-    const map = L.map(containerRef.current, {
-      center: [lat, lng],
-      zoom: 12,
-      zoomControl: true
+    const maps = mapsRef.current;
+    const container = containerRef.current;
+    const map = createMap(maps, container, {
+      center: { lat, lng },
+      zoom: 12
     });
 
-    L.tileLayer(ENGLISH_TILE_URL, {
-      attribution: "Tiles &copy; Esri",
-      maxZoom: 19
-    }).addTo(map);
-
-    vertexLayerRef.current = L.layerGroup().addTo(map);
-
-    // Restaurant pin is fixed — never moves with clicks.
-    pinRef.current = L.circleMarker([lat, lng], {
-      radius: 10,
-      color: "#fff",
-      weight: 3,
+    pinRef.current = upsertLabeledDot(maps, map, null, {
+      position: { lat, lng },
       fillColor: ACCENT,
-      fillOpacity: 1
-    }).addTo(map);
-    pinRef.current.bindTooltip(branchName || "Restaurant", {
-      permanent: true,
-      direction: "top",
-      offset: [0, -12],
-      className: "area-pin-tooltip"
+      size: 20,
+      strokeWeight: 3,
+      label: branchName || "Restaurant",
+      zIndex: 40
     });
 
-    map.on("click", (event) => {
+    map.addListener("click", (event) => {
       if (!drawModeRef.current) return;
-      const { lat: clickLat, lng: clickLng } = event.latlng;
+      const clickLat = event?.latLng?.lat?.();
+      const clickLng = event?.latLng?.lng?.();
+      if (!Number.isFinite(clickLat) || !Number.isFinite(clickLng)) return;
       const current = valueRef.current;
       const nextPolygon = [
         ...(Array.isArray(current.polygon) ? current.polygon : []),
@@ -145,105 +152,111 @@ function BranchServiceAreaEditor({
     mapRef.current = map;
     fittedRef.current = false;
 
-    const invalidate = () => {
-      try {
-        map.invalidateSize();
-      } catch {
-        /* ignore */
-      }
-    };
+    const invalidate = () => triggerMapResize(maps, map);
     const t1 = window.setTimeout(invalidate, 50);
     const t2 = window.setTimeout(invalidate, 300);
 
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
-      map.remove();
-      mapRef.current = null;
+      pinRef.current?.setMap?.(null);
       pinRef.current = null;
+      circleRef.current?.setMap?.(null);
       circleRef.current = null;
+      polygonRef.current?.setMap?.(null);
       polygonRef.current = null;
-      vertexLayerRef.current = null;
+      vertexOverlaysRef.current = clearVertexOverlays(vertexOverlaysRef.current);
+      destroyMap(maps, map, container);
+      mapRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [leafletReady, hasPin, lat, lng, branchName]);
+  }, [mapsReady, hasPin, lat, lng, branchName]);
 
   useEffect(() => {
     const map = mapRef.current;
-    const L = leafletRef.current;
-    if (!map || !L || !hasPin) return;
+    const maps = mapsRef.current;
+    if (!map || !maps || !hasPin) return;
 
     const radiusMeters = Math.max(0, Number(radiusKm) || 0) * 1000;
     if (radiusMeters > 0) {
       if (!circleRef.current) {
-        circleRef.current = L.circle([lat, lng], {
+        circleRef.current = new maps.Circle({
+          map,
+          center: { lat, lng },
           radius: radiusMeters,
-          color: ACCENT,
-          weight: 2,
+          strokeColor: ACCENT,
+          strokeWeight: 2,
+          strokeOpacity: 0.9,
           fillColor: ACCENT,
           fillOpacity: 0.12,
-          dashArray: "6 6"
-        }).addTo(map);
+          clickable: false
+        });
       } else {
-        circleRef.current.setLatLng([lat, lng]);
+        circleRef.current.setCenter({ lat, lng });
         circleRef.current.setRadius(radiusMeters);
       }
     } else if (circleRef.current) {
-      map.removeLayer(circleRef.current);
+      circleRef.current.setMap(null);
       circleRef.current = null;
     }
 
-    const points = (Array.isArray(polygon) ? polygon : [])
-      .map((p) => [toNum(p.latitude), toNum(p.longitude)])
-      .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
+    const points = toPath(polygon);
 
-    if (vertexLayerRef.current) {
-      vertexLayerRef.current.clearLayers();
-      points.forEach((pt, index) => {
-        L.circleMarker(pt, {
-          radius: 5,
-          color: "#fff",
-          weight: 2,
-          fillColor: "#38bdf8",
-          fillOpacity: 1
+    vertexOverlaysRef.current = clearVertexOverlays(vertexOverlaysRef.current);
+    points.forEach((pt, index) => {
+      vertexOverlaysRef.current.push(
+        createHtmlOverlay(maps, map, {
+          position: pt,
+          html: `<div class="gmap-labeled-dot" title="Point ${index + 1}" style="position:relative;width:10px;height:10px;">
+            <div class="gmap-dot" style="width:10px;height:10px;border:2px solid #fff;background:#38bdf8;"></div>
+          </div>`,
+          zIndex: 30
         })
-          .bindTooltip(`Point ${index + 1}`, { direction: "top", offset: [0, -6] })
-          .addTo(vertexLayerRef.current);
-      });
-    }
+      );
+    });
 
     if (points.length >= 3) {
       if (!polygonRef.current) {
-        polygonRef.current = L.polygon(points, {
-          color: "#38bdf8",
-          weight: 2,
+        polygonRef.current = new maps.Polygon({
+          map,
+          paths: points,
+          strokeColor: "#38bdf8",
+          strokeWeight: 2,
           fillColor: "#38bdf8",
-          fillOpacity: 0.18
-        }).addTo(map);
+          fillOpacity: 0.18,
+          clickable: false
+        });
       } else {
-        polygonRef.current.setLatLngs(points);
+        polygonRef.current.setPaths(points);
       }
     } else if (polygonRef.current) {
-      map.removeLayer(polygonRef.current);
+      polygonRef.current.setMap(null);
       polygonRef.current = null;
     }
 
     if (!fittedRef.current) {
       try {
         if (circleRef.current) {
-          map.fitBounds(circleRef.current.getBounds().pad(0.15));
+          const bounds = circleRef.current.getBounds();
+          if (bounds) map.fitBounds(bounds, 36);
+          else {
+            map.setCenter({ lat, lng });
+            map.setZoom(13);
+          }
         } else if (points.length >= 2) {
-          map.fitBounds(L.latLngBounds(points).pad(0.2));
+          fitMapToPoints(maps, map, points, 40);
         } else {
-          map.setView([lat, lng], 13);
+          map.setCenter({ lat, lng });
+          map.setZoom(13);
         }
         fittedRef.current = true;
       } catch {
-        map.setView([lat, lng], 13);
+        map.setCenter({ lat, lng });
+        map.setZoom(13);
         fittedRef.current = true;
       }
     }
-  }, [leafletReady, hasPin, lat, lng, radiusKm, polygon]);
+    triggerMapResize(maps, map);
+  }, [mapsReady, hasPin, lat, lng, radiusKm, polygon]);
 
   const applyRadius = (nextRadius) => {
     const safe = Math.max(0, Math.min(100, Number(nextRadius) || 0));
@@ -292,21 +305,6 @@ function BranchServiceAreaEditor({
 
   return (
     <div className={`space-y-3 ${className}`}>
-      <style>{`
-        .leaflet-tooltip.area-pin-tooltip {
-          background: #14161b !important;
-          border: 1px solid #292d35 !important;
-          color: #fff !important;
-          font-weight: 700 !important;
-          font-size: 11px !important;
-          border-radius: 8px !important;
-          padding: 4px 8px !important;
-        }
-        .leaflet-tooltip.area-pin-tooltip::before {
-          border-top-color: #292d35 !important;
-        }
-      `}</style>
-
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
         <div>
           <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-[var(--admin-faint,#737373)]">
@@ -387,10 +385,15 @@ function BranchServiceAreaEditor({
         </div>
       </div>
 
-      <div
-        ref={containerRef}
-        className="z-0 h-72 w-full overflow-hidden rounded-xl border border-[var(--admin-border,#292D35)] sm:h-96"
-      />
+      <div className="relative z-0 h-72 w-full overflow-hidden rounded-xl border border-[var(--admin-border,#292D35)] sm:h-96">
+        {mapError ? (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs font-semibold text-red-400">
+            {mapError}
+          </div>
+        ) : (
+          <div ref={containerRef} className="h-full w-full" />
+        )}
+      </div>
     </div>
   );
 }

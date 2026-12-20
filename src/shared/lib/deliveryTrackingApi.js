@@ -203,7 +203,16 @@ function normalizeTracking(payload) {
         "riderProfilePicture",
         "profilePitcher",
         "profilePicture"
-      ]) || "",
+      ]) ||
+      textValue(asRecord(tracking.rider), [
+        "profilePitcher",
+        "profilePicture",
+        "avatar",
+        "image",
+        "photo",
+        "riderImage"
+      ]) ||
+      "",
     customerName:
       textValue(tracking, ["customerName", "customerFullName"]) ||
       textValue(asRecord(tracking.customer), ["name", "fullName", "customerName"]) ||
@@ -244,7 +253,7 @@ function normalizeTracking(payload) {
     navigation: mapNavigation(tracking.navigation),
     map: {
       providerHint:
-        textValue(asRecord(tracking.map), ["providerHint"]) || "openstreetmap",
+        textValue(asRecord(tracking.map), ["providerHint"]) || "google",
       tileNote: textValue(asRecord(tracking.map), ["tileNote"]) || ""
     },
     socket: mapSocketHints(tracking.socket),

@@ -216,7 +216,22 @@ function mapOrder(row) {
     assignedRiderId: textValue(item, ["assignedRiderId", "riderId"]),
     assignedRiderName: textValue(item, ["assignedRiderName", "riderName"]),
     assignedRiderPhone: textValue(item, ["assignedRiderPhone", "riderPhone"]),
-    assignedRiderImage: textValue(item, ["assignedRiderImage", "riderImage"]),
+    assignedRiderImage:
+      textValue(item, [
+        "assignedRiderImage",
+        "riderImage",
+        "riderPhoto",
+        "riderProfilePitcher",
+        "riderProfilePicture"
+      ]) ||
+      textValue(asRecord(item.rider), [
+        "profilePitcher",
+        "profilePicture",
+        "avatar",
+        "image",
+        "photo"
+      ]) ||
+      "",
     estimatedMinutes: numberValue(item, ["estimatedMinutes", "etaMinutes", "eta"], 0) || 35,
     latitude: textValue(item, ["latitude"]) || "",
     longitude: textValue(item, ["longitude"]) || "",

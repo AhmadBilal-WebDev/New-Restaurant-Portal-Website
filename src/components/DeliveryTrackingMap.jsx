@@ -1,18 +1,32 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Expand, LocateFixed, Minimize2, Route } from 'lucide-react';
-import { loadLeaflet } from '@/shared/lib/loadLeaflet';
+import { Expand, LocateFixed, Minimize2, Navigation, Route } from 'lucide-react';
+import { loadGoogleMaps } from '@/shared/lib/loadGoogleMaps';
+import { fetchRoadRoute } from '@/shared/lib/roadRouteApi';
+import {
+  createHtmlOverlay,
+  createMap,
+  destroyMap,
+  escapeHtml,
+  fitMapToPoints,
+  removeOverlay,
+  setOverlayHtml,
+  setOverlayPosition,
+  toLatLngLiteral,
+  triggerMapResize
+} from '@/shared/lib/googleMapHelpers';
 import { formatEtaLabel } from '@/shared/lib/deliveryTrackingApi';
 
-const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-const OSM_ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+/** Street-level follow zoom (Google Maps navigation feel). */
+const RIDER_FOLLOW_ZOOM = 19;
+const LOOKAHEAD_METERS = 78;
+const NAV_TILT = 52;
+const ROUTE_BLUE = '#1A73E8';
+const ROAD_ROUTE_REFRESH_METERS = 70;
+const ROAD_SNAP_METERS = 130;
+const DESTINATION_SNAP_METERS = 80;
 
-/** Street-level follow zoom (Google Maps navigation feel). OSM max = 19. */
-const RIDER_FOLLOW_ZOOM = 18;
-
-/** Soft illustrated dummy avatars (no network). */
 const DUMMY_AVATAR_MALE =
   "data:image/svg+xml," +
   encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" fill="none">
@@ -44,21 +58,23 @@ const DUMMY_STORE_LOGO =
   <circle cx="40" cy="28" r="3" fill="#fff"/>
 </svg>`);
 
+const BIKE_SVG = `
+  <svg width="16" height="16" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <circle cx="12" cy="34" r="6" fill="#fff" stroke="#1E3A8A" stroke-width="2"/>
+    <circle cx="36" cy="34" r="6" fill="#fff" stroke="#1E3A8A" stroke-width="2"/>
+    <circle cx="12" cy="34" r="2.2" fill="#1E3A8A"/>
+    <circle cx="36" cy="34" r="2.2" fill="#1E3A8A"/>
+    <path d="M18 34h10.5c1.2 0 2.2-.7 2.7-1.8L34 24h4.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M22 24h8l2.2 6.2" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M26 16v8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M22.5 16h8.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+    <rect x="17" y="18" width="8" height="6" rx="1.5" fill="#DBEAFE" stroke="#fff" stroke-width="1.2"/>
+    <path d="M38.5 24l3 4.5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
+  </svg>`;
+
 function toLatLng(point) {
   if (!point) return null;
-  const lat = Number(point.latitude);
-  const lng = Number(point.longitude);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  return [lat, lng];
-}
-
-function escapeHtml(value) {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return toLatLngLiteral(point.latitude, point.longitude);
 }
 
 function resolveGender(value) {
@@ -86,95 +102,299 @@ function resolvePhotoUrl(imageUrl, fallbackUrl) {
   return url || fallbackUrl;
 }
 
-/** Circular photo pin (customer / store) with hover-friendly shadow. */
-function buildPhotoIcon(L, { imageUrl, fallbackUrl, ring = '#fff', size = 42 }) {
+function toRad(value) {
+  return (value * Math.PI) / 180;
+}
+
+function toDeg(value) {
+  return (value * 180) / Math.PI;
+}
+
+function distanceMeters(a, b) {
+  if (!a || !b) return Infinity;
+  const earth = 6371000;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return 2 * earth * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function bearingBetween(from, to) {
+  if (!from || !to) return null;
+  const lat1 = toRad(from.lat);
+  const lat2 = toRad(to.lat);
+  const dLng = toRad(to.lng - from.lng);
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+function offsetLatLng(point, heading, meters) {
+  if (!point || !Number.isFinite(heading) || !Number.isFinite(meters)) return point;
+  const earth = 6378137;
+  const brng = toRad(heading);
+  const lat1 = toRad(point.lat);
+  const lng1 = toRad(point.lng);
+  const ang = meters / earth;
+  const lat2 = Math.asin(
+    Math.sin(lat1) * Math.cos(ang) + Math.cos(lat1) * Math.sin(ang) * Math.cos(brng)
+  );
+  const lng2 =
+    lng1 +
+    Math.atan2(
+      Math.sin(brng) * Math.sin(ang) * Math.cos(lat1),
+      Math.cos(ang) - Math.sin(lat1) * Math.sin(lat2)
+    );
+  return { lat: toDeg(lat2), lng: toDeg(lng2) };
+}
+
+function samePoint(a, b, epsilon = 0.00002) {
+  if (!a || !b) return false;
+  return Math.abs(a.lat - b.lat) <= epsilon && Math.abs(a.lng - b.lng) <= epsilon;
+}
+
+function formatNavDistance(meters) {
+  const value = Number(meters);
+  if (!Number.isFinite(value) || value < 0) return '';
+  if (value < 1000) return `${Math.max(10, Math.round(value / 10) * 10)} m`;
+  return `${(value / 1000).toFixed(1)} km`;
+}
+
+function headingAlongRoute(path, rider) {
+  if (!rider || !Array.isArray(path) || path.length < 2) return null;
+  let nearest = 0;
+  let best = Infinity;
+  path.forEach((point, index) => {
+    const dist = distanceMeters(point, rider);
+    if (dist < best) {
+      best = dist;
+      nearest = index;
+    }
+  });
+  const lookIndex = Math.min(path.length - 1, nearest + 2);
+  const ahead = path[lookIndex];
+  if (!ahead || distanceMeters(rider, ahead) < 2) {
+    const next = path[Math.min(path.length - 1, nearest + 1)];
+    if (!next || distanceMeters(rider, next) < 1.5) return null;
+    return bearingBetween(rider, next);
+  }
+  return bearingBetween(rider, ahead);
+}
+
+function turnLabel(modifier, type) {
+  const turn = String(modifier || '').toLowerCase().replace(/_/g, ' ');
+  const kind = String(type || '').toLowerCase().replace(/_/g, ' ');
+  if (kind === 'arrive' || turn.includes('arrive')) return 'Arrive at destination';
+  if (kind === 'depart' || turn.includes('depart')) return 'Head toward the destination';
+  if (kind.includes('roundabout') || kind.includes('rotary') || turn.includes('roundabout')) {
+    return 'Enter the roundabout';
+  }
+  if (turn.includes('uturn') || turn.includes('u-turn')) return 'Make a U-turn';
+  if (turn.includes('sharp-left') || turn.includes('sharp left')) return 'Sharp left';
+  if (turn.includes('sharp-right') || turn.includes('sharp right')) return 'Sharp right';
+  if (turn.includes('slight-left') || turn.includes('slight left') || turn.includes('keep-left')) {
+    return 'Slight left';
+  }
+  if (turn.includes('slight-right') || turn.includes('slight right') || turn.includes('keep-right')) {
+    return 'Slight right';
+  }
+  if (turn.includes('left')) return 'Turn left';
+  if (turn.includes('right')) return 'Turn right';
+  return 'Continue straight';
+}
+
+function maneuverFromSteps(steps, rider) {
+  if (!rider || !Array.isArray(steps) || !steps.length) return null;
+  let best = null;
+  steps.forEach((step) => {
+    const point = toLatLngLiteral(step.latitude, step.longitude);
+    if (!point) return;
+    const type = String(step.type || '').toLowerCase();
+    if (type === 'depart') return;
+    const dist = distanceMeters(rider, point);
+    if (dist < 12 && type !== 'arrive') return;
+    if (!best || dist < best.distanceMeters) {
+      const road = String(step.name || '').trim();
+      const action = turnLabel(step.modifier, step.type);
+      const instruction = String(step.instruction || '').trim();
+      best = {
+        distanceMeters: dist,
+        title: instruction || (road ? `${action} onto ${road}` : action),
+        road
+      };
+    }
+  });
+  return best;
+}
+
+function maneuverFromPath(path, rider, destination) {
+  if (!rider || !Array.isArray(path) || path.length < 2) {
+    if (rider && destination) {
+      return {
+        distanceMeters: distanceMeters(rider, destination),
+        title: 'Head toward the destination',
+        road: ''
+      };
+    }
+    return null;
+  }
+
+  let nearest = 0;
+  let best = Infinity;
+  path.forEach((point, index) => {
+    const dist = distanceMeters(point, rider);
+    if (dist < best) {
+      best = dist;
+      nearest = index;
+    }
+  });
+
+  let traveled = 0;
+  let prev = path[nearest];
+  let prevBearing = null;
+  for (let i = nearest + 1; i < path.length; i += 1) {
+    const point = path[i];
+    const segment = distanceMeters(prev, point);
+    const bearing = bearingBetween(prev, point);
+    traveled += segment;
+    if (prevBearing != null && Number.isFinite(bearing)) {
+      let delta = bearing - prevBearing;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+      if (Math.abs(delta) >= 35 && traveled > 18) {
+        return {
+          distanceMeters: traveled,
+          title: delta > 0 ? 'Turn right' : 'Turn left',
+          road: ''
+        };
+      }
+    }
+    if (Number.isFinite(bearing)) prevBearing = bearing;
+    prev = point;
+  }
+
+  const remain = destination ? distanceMeters(rider, destination) : traveled;
+  return {
+    distanceMeters: remain,
+    title: remain < 40 ? 'Arrive at destination' : 'Continue straight',
+    road: ''
+  };
+}
+
+function nearestPathDistance(path, point) {
+  if (!point || !Array.isArray(path) || !path.length) return Infinity;
+  let nearestDist = Infinity;
+  path.forEach((item) => {
+    const dist = distanceMeters(item, point);
+    if (dist < nearestDist) nearestDist = dist;
+  });
+  return nearestDist;
+}
+
+function routeReachesRider(path, rider) {
+  return Boolean(rider) && nearestPathDistance(path, rider) <= ROAD_SNAP_METERS;
+}
+
+function buildConnectedRoute(routeCoords, rider, destination) {
+  const source = (Array.isArray(routeCoords) ? routeCoords : []).filter(Boolean);
+  if (source.length < 2) return [];
+
+  let path = source;
+  if (rider) {
+    let nearest = 0;
+    let nearestDist = distanceMeters(path[0], rider);
+    for (let i = 1; i < path.length; i += 1) {
+      const dist = distanceMeters(path[i], rider);
+      if (dist < nearestDist) {
+        nearest = i;
+        nearestDist = dist;
+      }
+    }
+    path = path.slice(nearest);
+    if (path.length && nearestDist > 2 && nearestDist <= ROAD_SNAP_METERS) {
+      path = [rider, ...path];
+    }
+  }
+
+  if (destination && path.length) {
+    const endDist = distanceMeters(path[path.length - 1], destination);
+    if (endDist > 2 && endDist <= DESTINATION_SNAP_METERS) {
+      path = [...path, destination];
+    }
+  }
+  return path;
+}
+
+function photoPinHtml({ imageUrl, fallbackUrl, ring = '#fff', size = 42, label = '' }) {
   const src = escapeHtml(resolvePhotoUrl(imageUrl, fallbackUrl));
   const fallback = escapeHtml(fallbackUrl);
-  return L.divIcon({
-    className: 'delivery-track-pin',
-    html: `<div style="display:flex;flex-direction:column;align-items:center;filter:drop-shadow(0 8px 14px rgba(0,0,0,.28));">
+  const tooltip = label
+    ? `<div class="gmap-pin-tooltip gmap-tip-track">${escapeHtml(label)}</div>`
+    : '';
+  return `<div style="position:relative;display:flex;flex-direction:column;align-items:center;filter:drop-shadow(0 8px 14px rgba(0,0,0,.28));">
+      ${tooltip}
       <div style="width:${size}px;height:${size}px;border-radius:9999px;overflow:hidden;border:3px solid ${ring};background:#fff;">
         <img src="${src}" alt="" referrerpolicy="no-referrer"
           style="width:100%;height:100%;object-fit:cover;display:block;"
           onerror="this.onerror=null;this.src='${fallback}';" />
       </div>
-    </div>`,
-    iconSize: [size, size],
-    iconAnchor: [size / 2, size / 2]
-  });
+    </div>`;
 }
 
-/**
- * Professional delivery-bike map pin:
- * teardrop pin + detailed scooter, optional rider photo badge.
- */
-function buildBikeIcon(L, { pulse = false, heading = null, photoUrl = '', gender = 'male' } = {}) {
-  const rotation =
-    Number.isFinite(Number(heading)) && Number(heading) >= 0
+function riderPinHtml({
+  pulse = false,
+  heading = null,
+  photoUrl = '',
+  label = '',
+  navMode = false
+} = {}) {
+  const photo = String(photoUrl || '').trim();
+  const size = 34;
+  const pulseHtml = pulse
+    ? `<span style="position:absolute;left:50%;top:50%;width:34px;height:34px;margin-left:-17px;margin-top:-17px;border-radius:9999px;background:#1A73E8;opacity:.28;animation:delivery-track-ping 1.4s cubic-bezier(0,0,.2,1) infinite;"></span>`
+    : '';
+  const tooltip = label
+    ? `<div class="gmap-pin-tooltip gmap-tip-track">${escapeHtml(label)}</div>`
+    : '';
+  const bikeRotation =
+    !photo && !navMode && Number.isFinite(Number(heading)) && Number(heading) >= 0
       ? `transform:rotate(${Number(heading)}deg);`
       : '';
-  const pulseHtml = pulse
-    ? `<span style="position:absolute;left:50%;top:50%;width:56px;height:56px;margin-left:-28px;margin-top:-28px;border-radius:9999px;background:#F47B20;opacity:.28;animation:delivery-track-ping 1.4s cubic-bezier(0,0,.2,1) infinite;"></span>`
+
+  const bikeFace = `<div data-rider-fallback style="display:${photo ? 'none' : 'flex'};width:100%;height:100%;align-items:center;justify-content:center;background:#1A73E8;${bikeRotation}">
+        ${BIKE_SVG}
+      </div>`;
+
+  const photoFace = photo
+    ? `<img src="${escapeHtml(photo)}" alt="" referrerpolicy="no-referrer"
+          style="width:100%;height:100%;object-fit:cover;display:block;"
+          onerror="this.style.display='none';var fallback=this.parentNode.querySelector('[data-rider-fallback]');if(fallback){fallback.style.display='flex';}" />`
     : '';
 
-  const avatar = escapeHtml(resolvePhotoUrl(photoUrl, dummyPersonAvatar(gender)));
-  const fallback = escapeHtml(dummyPersonAvatar(gender));
-
-  const scooterSvg = `
-    <svg width="28" height="28" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      <circle cx="12" cy="34" r="6" fill="#1F2937" stroke="#fff" stroke-width="2"/>
-      <circle cx="36" cy="34" r="6" fill="#1F2937" stroke="#fff" stroke-width="2"/>
-      <circle cx="12" cy="34" r="2.2" fill="#9CA3AF"/>
-      <circle cx="36" cy="34" r="2.2" fill="#9CA3AF"/>
-      <path d="M18 34h10.5c1.2 0 2.2-.7 2.7-1.8L34 24h4.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M22 24h8l2.2 6.2" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M26 16v8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
-      <path d="M22.5 16h8.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
-      <rect x="17" y="18" width="8" height="6" rx="1.5" fill="#FFEDD5" stroke="#fff" stroke-width="1.2"/>
-      <path d="M38.5 24l3 4.5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
-    </svg>`;
-
-  return L.divIcon({
-    className: 'delivery-track-pin',
-    html: `<div style="position:relative;width:56px;height:64px;display:flex;align-items:flex-start;justify-content:center;filter:drop-shadow(0 10px 18px rgba(232,106,23,.42));">
+  return `<div style="position:relative;width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 6px 12px rgba(26,115,232,.35));">
+      ${tooltip}
       ${pulseHtml}
-      <div style="position:relative;${rotation}">
-        <div style="width:52px;height:52px;border-radius:18px 18px 18px 6px;background:linear-gradient(145deg,#FF9A45 0%,#E86A17 55%,#D4550F 100%);border:3px solid #fff;display:flex;align-items:center;justify-content:center;transform:rotate(-45deg);">
-          <div style="transform:rotate(45deg);display:flex;align-items:center;justify-content:center;">
-            ${scooterSvg}
-          </div>
-        </div>
-        <div style="position:absolute;right:-4px;top:-4px;width:22px;height:22px;border-radius:9999px;overflow:hidden;border:2px solid #fff;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.25);">
-          <img src="${avatar}" alt="" referrerpolicy="no-referrer"
-            style="width:100%;height:100%;object-fit:cover;display:block;"
-            onerror="this.onerror=null;this.src='${fallback}';" />
-        </div>
+      <div style="position:relative;width:${size}px;height:${size}px;border-radius:9999px;overflow:hidden;border:2.5px solid #fff;background:#1A73E8;box-shadow:0 0 0 2px rgba(26,115,232,.35);">
+        ${photoFace}
+        ${bikeFace}
       </div>
-    </div>`,
-    iconSize: [56, 64],
-    iconAnchor: [28, 54]
-  });
+    </div>`;
 }
 
 function ensureMapStyles() {
-  if (document.getElementById('delivery-track-ping-style')) return;
+  if (document.getElementById('delivery-track-map-style-google')) return;
   const style = document.createElement('style');
-  style.id = 'delivery-track-ping-style';
+  style.id = 'delivery-track-map-style-google';
   style.textContent = `
     @keyframes delivery-track-ping {
       75%, 100% { transform: scale(1.9); opacity: 0; }
     }
-    .delivery-track-pin { background: transparent !important; border: none !important; }
-    .leaflet-tooltip.delivery-track-tip {
-      border: none !important;
-      border-radius: 9999px !important;
-      padding: 6px 10px !important;
-      font: 700 11px/1.2 Outfit, system-ui, sans-serif !important;
-      box-shadow: 0 8px 20px rgba(0,0,0,.18) !important;
-      background: #111827 !important;
-      color: #fff !important;
-    }
-    .leaflet-tooltip.delivery-track-tip::before { border-top-color: #111827 !important; }
     .delivery-map-shell {
       display: flex;
       flex-direction: column;
@@ -202,14 +422,30 @@ function ensureMapStyles() {
       display: flex !important;
       flex-direction: column !important;
     }
-    .delivery-map-canvas {
+    .delivery-map-stage {
+      position: relative;
       flex: 1 1 auto;
+      width: 100%;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .delivery-map-rotator {
+      position: absolute;
+      inset: 0;
+      transform-origin: 50% 50%;
+      transition: transform 280ms ease;
+    }
+    .delivery-map-rotator.is-nav {
+      inset: -42%;
+    }
+    .delivery-map-canvas {
       width: 100% !important;
+      height: 100% !important;
       min-height: 0;
     }
-    .delivery-map-shell.delivery-map-fs .delivery-map-canvas,
-    .delivery-map-shell:fullscreen .delivery-map-canvas,
-    .delivery-map-shell:-webkit-full-screen .delivery-map-canvas {
+    .delivery-map-shell.delivery-map-fs .delivery-map-stage,
+    .delivery-map-shell:fullscreen .delivery-map-stage,
+    .delivery-map-shell:-webkit-full-screen .delivery-map-stage {
       height: 100% !important;
       flex: 1 1 auto !important;
     }
@@ -217,17 +453,39 @@ function ensureMapStyles() {
   document.head.appendChild(style);
 }
 
-function tipOptions(offsetY = -16) {
-  return {
-    direction: 'top',
-    offset: [0, offsetY],
-    opacity: 1,
-    className: 'delivery-track-tip'
-  };
+function upsertOverlay(maps, map, current, { position, html, anchor, zIndex, uprightRotation = 0 }) {
+  if (current) {
+    setOverlayPosition(current, position);
+    setOverlayHtml(current, html);
+    current.uprightRotation = uprightRotation;
+    current.draw?.();
+    return current;
+  }
+  const overlay = createHtmlOverlay(maps, map, { position, html, anchor, zIndex });
+  overlay.uprightRotation = uprightRotation;
+  overlay.draw?.();
+  return overlay;
+}
+
+function readMapId() {
+  return String(process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || '').trim();
+}
+
+function mapUsesNativeHeading(maps, map, mapId = '') {
+  try {
+    const rendering = map?.getRenderingType?.();
+    if (rendering && maps?.RenderingType?.VECTOR) {
+      return rendering === maps.RenderingType.VECTOR;
+    }
+    if (rendering === 'VECTOR') return true;
+    return Boolean(mapId || readMapId()) && typeof map?.moveCamera === 'function';
+  } catch {
+    return Boolean(mapId || readMapId()) && typeof map?.moveCamera === 'function';
+  }
 }
 
 /**
- * Live delivery map — OSM + Leaflet.
+ * Live delivery map — Google Maps.
  */
 function DeliveryTrackingMap({
   tracking,
@@ -235,6 +493,7 @@ function DeliveryTrackingMap({
   className = '',
   followRider = true,
   dark = false,
+  viewer = 'rider',
   riderImage = '',
   customerImage = '',
   branchImage = '',
@@ -243,25 +502,43 @@ function DeliveryTrackingMap({
   riderGender = '',
   branchName = ''
 }) {
+  const isRiderView = viewer !== 'customer';
   const shellRef = useRef(null);
+  const rotatorRef = useRef(null);
   const containerRef = useRef(null);
   const mapRef = useRef(null);
-  const leafletRef = useRef(null);
+  const mapsRef = useRef(null);
   const layersRef = useRef({
     route: null,
     pickup: null,
     destination: null,
     rider: null
   });
-  const followRef = useRef(Boolean(followRider));
+  const followRef = useRef(Boolean(followRider) && viewer === 'customer');
+  const navRef = useRef(false);
+  const roadRouteRef = useRef({ coordinates: [], steps: [], origin: null });
+  const roadRouteFlightRef = useRef(false);
+  const roadRouteSeqRef = useRef(0);
+  const latestRouteEndsRef = useRef({ rider: null, destination: null });
   const didInitialFitRef = useRef(false);
   const lastRiderKeyRef = useRef('');
+  const prevRiderRef = useRef(null);
+  const headingRef = useRef(null);
+  const programmaticRef = useRef(false);
+  const mapInteractiveRef = useRef(false);
+  const nativeHeadingRef = useRef(false);
   const invalidateTimersRef = useRef([]);
 
   const [ready, setReady] = useState(false);
+  const [mapId, setMapId] = useState(() => readMapId());
+  const [mapEpoch, setMapEpoch] = useState(0);
   const [mapError, setMapError] = useState('');
-  const [followActive, setFollowActive] = useState(Boolean(followRider));
+  const [followActive, setFollowActive] = useState(Boolean(followRider) && viewer === 'customer');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [navHeading, setNavHeading] = useState(0);
+  const [navActive, setNavActive] = useState(false);
+  const [roadRoute, setRoadRoute] = useState({ coordinates: [], steps: [] });
+  const [maneuver, setManeuver] = useState(null);
 
   const etaLabel = useMemo(() => formatEtaLabel(tracking), [tracking]);
   const status = String(tracking?.status || '').replace(/_/g, ' ');
@@ -283,9 +560,6 @@ function DeliveryTrackingMap({
   const resolvedCustomerGender = resolveGender(
     customerGender || tracking?.customerGender || tracking?.customer?.gender
   );
-  const resolvedRiderGender = resolveGender(
-    riderGender || tracking?.riderGender || tracking?.assignedRiderGender
-  );
 
   const resolvedCustomerImage =
     customerImage || tracking?.customerImage || '';
@@ -295,6 +569,8 @@ function DeliveryTrackingMap({
     riderImage ||
     tracking?.assignedRiderImage ||
     tracking?.riderImage ||
+    tracking?.rider?.profilePitcher ||
+    tracking?.rider?.profilePicture ||
     '';
 
   const riderLatLng = useMemo(
@@ -311,35 +587,180 @@ function DeliveryTrackingMap({
   const setFollow = useCallback((next) => {
     followRef.current = next;
     setFollowActive(next);
+    if (!next) {
+      navRef.current = false;
+      setNavActive(false);
+    }
   }, []);
 
   const scheduleInvalidate = useCallback((delays = [0, 80, 200, 400]) => {
     invalidateTimersRef.current.forEach((id) => window.clearTimeout(id));
     invalidateTimersRef.current = delays.map((ms) =>
       window.setTimeout(() => {
-        const map = mapRef.current;
-        if (!map) return;
-        map.invalidateSize({ animate: false });
+        triggerMapResize(mapsRef.current, mapRef.current);
       }, ms)
     );
   }, []);
 
-  const recenterOnRider = useCallback(() => {
+  const withProgrammaticMove = useCallback((fn) => {
+    programmaticRef.current = true;
+    try {
+      fn();
+    } finally {
+      window.setTimeout(() => {
+        programmaticRef.current = false;
+      }, 1200);
+    }
+  }, []);
+
+  const applyOverlayUpright = useCallback((rotation) => {
+    const layers = layersRef.current;
+    ['pickup', 'destination', 'rider'].forEach((key) => {
+      const overlay = layers[key];
+      if (!overlay) return;
+      overlay.uprightRotation = rotation;
+      overlay.draw?.();
+    });
+  }, []);
+
+  const applyCssHeading = useCallback(
+    (heading, enabled) => {
+      const rotator = rotatorRef.current;
+      const nextHeading = enabled && Number.isFinite(heading) ? heading : 0;
+      setNavHeading(nextHeading);
+      if (rotator) {
+        rotator.classList.toggle('is-nav', Boolean(enabled && nextHeading));
+      }
+      applyOverlayUpright(enabled && nextHeading ? nextHeading : 0);
+      scheduleInvalidate([40, 160, 320]);
+    },
+    [applyOverlayUpright, scheduleInvalidate]
+  );
+
+  const resetMapOrientation = useCallback(() => {
+    const map = mapRef.current;
+    nativeHeadingRef.current = mapUsesNativeHeading(mapsRef.current, map, mapId);
+    if (map && nativeHeadingRef.current) {
+      try {
+        if (typeof map.moveCamera === 'function') {
+          map.moveCamera({ heading: 0, tilt: 0 });
+        } else {
+          map.setHeading?.(0);
+          map.setTilt?.(0);
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    applyCssHeading(0, false);
+  }, [applyCssHeading]);
+
+  const resolveHeading = useCallback((point) => {
+    const gpsHeading = Number(tracking?.riderLocation?.heading);
+    const speed = Number(tracking?.riderLocation?.speed);
+    const prev = prevRiderRef.current;
+    if (Number.isFinite(gpsHeading) && gpsHeading >= 0 && gpsHeading <= 360) {
+      if (!(gpsHeading === 0 && Number.isFinite(speed) && speed < 0.6 && prev)) {
+        headingRef.current = gpsHeading;
+        return gpsHeading;
+      }
+    }
+    if (prev && point && distanceMeters(prev, point) > 3.5) {
+      const bearing = bearingBetween(prev, point);
+      if (Number.isFinite(bearing)) {
+        headingRef.current = bearing;
+        return bearing;
+      }
+    }
+    const roadPath = (roadRouteRef.current.coordinates || [])
+      .map((item) => toLatLng(item))
+      .filter(Boolean);
+    const routePath = roadPath.length >= 2
+      ? roadPath
+      : (tracking?.route?.coordinates || []).map((item) => toLatLng(item)).filter(Boolean);
+    const alongRoad = headingAlongRoute(routePath, point);
+    if (Number.isFinite(alongRoad)) {
+      headingRef.current = alongRoad;
+      return alongRoad;
+    }
+    const destination = toLatLng(tracking?.destination);
+    if (point && destination && distanceMeters(point, destination) > 8) {
+      const towardDropoff = bearingBetween(point, destination);
+      if (Number.isFinite(towardDropoff)) {
+        headingRef.current = towardDropoff;
+        return towardDropoff;
+      }
+    }
+    return headingRef.current;
+  }, [
+    tracking?.riderLocation?.heading,
+    tracking?.riderLocation?.speed,
+    tracking?.route?.coordinates,
+    tracking?.destination
+  ]);
+
+  const applyNavCamera = useCallback(
+    (point, heading) => {
+      const map = mapRef.current;
+      if (!map || !point) return;
+      const useNav = isRiderView && navRef.current && Number.isFinite(heading);
+      const target = useNav ? offsetLatLng(point, heading, LOOKAHEAD_METERS) : point;
+      const zoom = useNav
+        ? RIDER_FOLLOW_ZOOM
+        : Math.max(map.getZoom() || RIDER_FOLLOW_ZOOM, RIDER_FOLLOW_ZOOM);
+      nativeHeadingRef.current = mapUsesNativeHeading(mapsRef.current, map, mapId);
+
+      withProgrammaticMove(() => {
+        if (useNav && nativeHeadingRef.current && typeof map.moveCamera === 'function') {
+          map.moveCamera({
+            center: target,
+            zoom,
+            heading,
+            tilt: NAV_TILT
+          });
+          applyCssHeading(0, false);
+          return;
+        }
+        map.setCenter(target);
+        map.setZoom(zoom);
+        if (useNav) {
+          applyCssHeading(heading, true);
+        } else {
+          applyCssHeading(0, false);
+        }
+      });
+    },
+    [applyCssHeading, isRiderView, withProgrammaticMove]
+  );
+
+  const startNavigation = useCallback(() => {
     const map = mapRef.current;
     if (!map || !riderLatLng) return;
-    setFollow(true);
-    map.setView(riderLatLng, RIDER_FOLLOW_ZOOM, { animate: true });
-    scheduleInvalidate([60, 180]);
-  }, [riderLatLng, setFollow, scheduleInvalidate]);
+    followRef.current = true;
+    setFollowActive(true);
+    navRef.current = isRiderView;
+    setNavActive(isRiderView);
+    const heading = resolveHeading(riderLatLng);
+    applyNavCamera(riderLatLng, heading);
+    scheduleInvalidate([60, 180, 360]);
+  }, [riderLatLng, isRiderView, resolveHeading, applyNavCamera, scheduleInvalidate]);
+
+  const recenterOnRider = useCallback(() => {
+    startNavigation();
+  }, [startNavigation]);
 
   const fitFullRoute = useCallback(() => {
     const map = mapRef.current;
-    if (!map || !tracking) return;
+    const maps = mapsRef.current;
+    if (!map || !maps || !tracking) return;
     const points = [];
     const pickup = toLatLng(tracking.pickup);
     const destination = toLatLng(tracking.destination);
     const rider = toLatLng(tracking.riderLocation);
-    (tracking.route?.coordinates || []).forEach((p) => {
+    const routeSource = roadRoute.coordinates.length >= 2
+      ? roadRoute.coordinates
+      : tracking.route?.coordinates || [];
+    routeSource.forEach((p) => {
       const ll = toLatLng(p);
       if (ll) points.push(ll);
     });
@@ -348,14 +769,25 @@ function DeliveryTrackingMap({
     if (rider) points.push(rider);
     if (points.length < 1) return;
     setFollow(false);
+    navRef.current = false;
+    setNavActive(false);
+    resetMapOrientation();
     try {
-      if (points.length === 1) map.setView(points[0], 14, { animate: true });
-      else map.fitBounds(points, { padding: [48, 48], maxZoom: 15, animate: true });
+      withProgrammaticMove(() => {
+        if (points.length === 1) {
+          map.setCenter(points[0]);
+          map.setZoom(14);
+        } else {
+          fitMapToPoints(maps, map, points, 48);
+          const zoom = map.getZoom();
+          if (Number.isFinite(zoom) && zoom > 15) map.setZoom(15);
+        }
+      });
     } catch {
       // ignore
     }
     scheduleInvalidate([80]);
-  }, [tracking, setFollow, scheduleInvalidate]);
+  }, [tracking, roadRoute.coordinates, setFollow, resetMapOrientation, scheduleInvalidate, withProgrammaticMove]);
 
   const toggleFullscreen = useCallback(async () => {
     const el = shellRef.current;
@@ -389,14 +821,24 @@ function DeliveryTrackingMap({
 
   useEffect(() => {
     let cancelled = false;
-    void loadLeaflet()
-      .then((L) => {
+    void loadGoogleMaps()
+      .then(async (maps) => {
         if (cancelled) return;
-        leafletRef.current = L;
-        setReady(true);
+        mapsRef.current = maps;
+        if (!readMapId()) {
+          try {
+            const response = await fetch('/api/maps/config', { cache: 'no-store' });
+            const data = await response.json().catch(() => null);
+            const nextId = String(data?.mapId || '').trim();
+            if (!cancelled && nextId) setMapId(nextId);
+          } catch {
+            /* ignore */
+          }
+        }
+        if (!cancelled) setReady(true);
       })
-      .catch(() => {
-        if (!cancelled) setMapError('Could not load map library.');
+      .catch((error) => {
+        if (!cancelled) setMapError(error?.message || 'Could not load Google Maps.');
       });
     return () => {
       cancelled = true;
@@ -404,41 +846,68 @@ function DeliveryTrackingMap({
   }, []);
 
   useEffect(() => {
-    if (!ready || !leafletRef.current || !containerRef.current || mapRef.current) return;
+    if (!ready || !mapsRef.current || !containerRef.current || mapRef.current) return;
 
     ensureMapStyles();
 
-    const L = leafletRef.current;
-    const map = L.map(containerRef.current, {
-      center: [31.52, 74.35],
+    const maps = mapsRef.current;
+    const container = containerRef.current;
+    const layers = layersRef.current;
+    const map = createMap(maps, container, {
+      center: { lat: 31.52, lng: 74.35 },
       zoom: 12,
-      zoomControl: true,
-      attributionControl: true,
-      maxZoom: 19
+      dark,
+      mapTypeControl: true,
+      mapId: mapId || readMapId()
     });
 
-    L.tileLayer(OSM_TILE_URL, {
-      attribution: OSM_ATTRIBUTION,
-      maxZoom: 19
-    }).addTo(map);
-
-    map.on('dragstart', () => setFollow(false));
-    map.on('zoomstart', (e) => {
-      if (e?.originalEvent) setFollow(false);
+    mapInteractiveRef.current = false;
+    map.addListener('dragstart', () => {
+      setFollow(false);
+      resetMapOrientation();
+    });
+    map.addListener('zoom_changed', () => {
+      if (mapInteractiveRef.current && !programmaticRef.current) {
+        setFollow(false);
+        resetMapOrientation();
+      }
+    });
+    maps.event.addListenerOnce(map, 'idle', () => {
+      mapInteractiveRef.current = true;
+      nativeHeadingRef.current = mapUsesNativeHeading(maps, map, mapId || readMapId());
+      if (nativeHeadingRef.current && typeof map.moveCamera === 'function') {
+        try {
+          const before = Number(map.getHeading?.() || 0);
+          map.moveCamera({ heading: 18, tilt: 0 });
+          const after = Number(map.getHeading?.() || 0);
+          map.moveCamera({ heading: before, tilt: 0 });
+          nativeHeadingRef.current = Math.abs(after - 18) < 2 || Math.abs(after - before) > 1;
+        } catch {
+          nativeHeadingRef.current = false;
+        }
+      }
     });
 
     mapRef.current = map;
+    setMapEpoch((value) => value + 1);
     scheduleInvalidate([80, 320]);
 
     return () => {
       invalidateTimersRef.current.forEach((id) => window.clearTimeout(id));
-      map.remove();
+      layers.pickup = removeOverlay(layers.pickup);
+      layers.destination = removeOverlay(layers.destination);
+      layers.rider = removeOverlay(layers.rider);
+      if (layers.route) {
+        layers.route.setMap(null);
+        layers.route = null;
+      }
+      destroyMap(maps, map, container);
       mapRef.current = null;
-      layersRef.current = { route: null, pickup: null, destination: null, rider: null };
       didInitialFitRef.current = false;
       lastRiderKeyRef.current = '';
+      prevRiderRef.current = null;
     };
-  }, [ready, setFollow, scheduleInvalidate]);
+  }, [ready, dark, mapId, setFollow, scheduleInvalidate, resetMapOrientation]);
 
   useEffect(() => {
     const shell = shellRef.current;
@@ -452,112 +921,273 @@ function DeliveryTrackingMap({
 
   useEffect(() => {
     scheduleInvalidate([50, 200, 450]);
-  }, [isFullscreen, scheduleInvalidate]);
+  }, [isFullscreen, hasCoords, scheduleInvalidate]);
+
+  useEffect(() => {
+    latestRouteEndsRef.current = {
+      rider: toLatLng(tracking?.riderLocation),
+      destination: toLatLng(tracking?.destination)
+    };
+  }, [tracking?.riderLocation, tracking?.destination]);
+
+  useEffect(() => {
+    roadRouteSeqRef.current += 1;
+    roadRouteFlightRef.current = false;
+    roadRouteRef.current = { coordinates: [], steps: [], origin: null };
+    setRoadRoute({ coordinates: [], steps: [] });
+    return () => {
+      roadRouteSeqRef.current += 1;
+      roadRouteFlightRef.current = false;
+    };
+  }, [tracking?.orderId]);
+
+  useEffect(() => {
+    const rider = toLatLng(tracking?.riderLocation);
+    const destination = toLatLng(tracking?.destination);
+    if (!ready || !rider || !destination) return undefined;
+
+    const currentPath = (roadRouteRef.current.coordinates || [])
+      .map((point) => toLatLng(point))
+      .filter(Boolean);
+    const lastOrigin = roadRouteRef.current.origin;
+    const originFresh =
+      lastOrigin && distanceMeters(lastOrigin, rider) < ROAD_ROUTE_REFRESH_METERS;
+    const routeNearRider = routeReachesRider(currentPath, rider);
+    if (originFresh && routeNearRider) return undefined;
+    if (roadRouteFlightRef.current) return undefined;
+
+    const requestId = roadRouteSeqRef.current + 1;
+    roadRouteSeqRef.current = requestId;
+    roadRouteFlightRef.current = true;
+
+    const requestRoute = (from, to) => {
+      void fetchRoadRoute({
+        fromLat: from.lat,
+        fromLng: from.lng,
+        toLat: to.lat,
+        toLng: to.lng
+      }).then((result) => {
+        if (requestId !== roadRouteSeqRef.current) return;
+        roadRouteFlightRef.current = false;
+        if (!result.ok) {
+          window.setTimeout(() => {
+            if (requestId !== roadRouteSeqRef.current || roadRouteFlightRef.current) return;
+            const latest = latestRouteEndsRef.current;
+            if (!latest.rider || !latest.destination) return;
+            roadRouteFlightRef.current = true;
+            const retryId = roadRouteSeqRef.current + 1;
+            roadRouteSeqRef.current = retryId;
+            void fetchRoadRoute({
+              fromLat: latest.rider.lat,
+              fromLng: latest.rider.lng,
+              toLat: latest.destination.lat,
+              toLng: latest.destination.lng
+            }).then((retry) => {
+              if (retryId !== roadRouteSeqRef.current) return;
+              roadRouteFlightRef.current = false;
+              if (!retry.ok) return;
+              roadRouteRef.current = {
+                coordinates: retry.coordinates,
+                steps: retry.steps,
+                origin: latest.rider
+              };
+              setRoadRoute({
+                coordinates: retry.coordinates,
+                steps: retry.steps
+              });
+            });
+          }, 1800);
+          return;
+        }
+
+        const next = {
+          coordinates: result.coordinates,
+          steps: result.steps,
+          origin: from
+        };
+        roadRouteRef.current = next;
+        setRoadRoute({ coordinates: result.coordinates, steps: result.steps });
+
+        const latest = latestRouteEndsRef.current;
+        if (
+          latest.rider &&
+          latest.destination &&
+          (distanceMeters(from, latest.rider) >= ROAD_ROUTE_REFRESH_METERS ||
+            distanceMeters(to, latest.destination) > 25)
+        ) {
+          roadRouteFlightRef.current = true;
+          const followUpId = roadRouteSeqRef.current + 1;
+          roadRouteSeqRef.current = followUpId;
+          void fetchRoadRoute({
+            fromLat: latest.rider.lat,
+            fromLng: latest.rider.lng,
+            toLat: latest.destination.lat,
+            toLng: latest.destination.lng
+          }).then((followUp) => {
+            if (followUpId !== roadRouteSeqRef.current) return;
+            roadRouteFlightRef.current = false;
+            if (!followUp.ok) return;
+            roadRouteRef.current = {
+              coordinates: followUp.coordinates,
+              steps: followUp.steps,
+              origin: latest.rider
+            };
+            setRoadRoute({
+              coordinates: followUp.coordinates,
+              steps: followUp.steps
+            });
+          });
+        }
+      });
+    };
+
+    requestRoute(rider, destination);
+    return undefined;
+  }, [
+    tracking?.riderLocation?.latitude,
+    tracking?.riderLocation?.longitude,
+    tracking?.destination?.latitude,
+    tracking?.destination?.longitude,
+    tracking?.orderId,
+    mapEpoch,
+    ready
+  ]);
 
   useEffect(() => {
     const map = mapRef.current;
-    const L = leafletRef.current;
-    if (!map || !L || !tracking) return;
+    const maps = mapsRef.current;
+    if (!map || !maps || !tracking) return;
 
     const layers = layersRef.current;
     const boundsPoints = [];
+    const destination = toLatLng(tracking.destination);
+    const rider = toLatLng(tracking.riderLocation);
+    const upright = !nativeHeadingRef.current && navRef.current ? navHeading : 0;
 
-    const routeCoords = (tracking.route?.coordinates || [])
+    const liveRoute = (roadRoute.coordinates || [])
       .map((point) => toLatLng(point))
       .filter(Boolean);
+    const backendRoute = (tracking.route?.coordinates || [])
+      .map((point) => toLatLng(point))
+      .filter(Boolean);
+    const sourceRoute =
+      liveRoute.length >= 2
+        ? liveRoute
+        : routeReachesRider(backendRoute, rider)
+          ? backendRoute
+          : [];
+    const routeCoords = buildConnectedRoute(sourceRoute, rider, destination);
 
     if (layers.route) {
-      map.removeLayer(layers.route);
+      layers.route.setMap(null);
       layers.route = null;
     }
     if (routeCoords.length >= 2) {
-      layers.route = L.polyline(routeCoords, {
-        color: dark ? '#FF8A4C' : '#E86A17',
-        weight: 5,
-        opacity: 0.9,
-        lineJoin: 'round'
-      }).addTo(map);
+      layers.route = new maps.Polyline({
+        map,
+        path: routeCoords,
+        strokeColor: ROUTE_BLUE,
+        strokeWeight: 5,
+        strokeOpacity: 0.95,
+        geodesic: false
+      });
       routeCoords.forEach((p) => boundsPoints.push(p));
     }
 
     const pickup = toLatLng(tracking.pickup);
-    if (layers.pickup) {
-      map.removeLayer(layers.pickup);
-      layers.pickup = null;
-    }
-    if (pickup) {
-      layers.pickup = L.marker(pickup, {
-        icon: buildPhotoIcon(L, {
+    if (!pickup) {
+      layers.pickup = removeOverlay(layers.pickup);
+    } else {
+      layers.pickup = upsertOverlay(maps, map, layers.pickup, {
+        position: pickup,
+        html: photoPinHtml({
           imageUrl: resolvedBranchImage,
           fallbackUrl: DUMMY_STORE_LOGO,
           ring: '#E51B23',
-          size: 40
+          size: 40,
+          label: resolvedBranchName
         }),
-        zIndexOffset: 200
-      })
-        .addTo(map)
-        .bindTooltip(resolvedBranchName, tipOptions(-18));
+        anchor: 'center',
+        zIndex: 200,
+        uprightRotation: upright
+      });
       boundsPoints.push(pickup);
     }
 
-    const destination = toLatLng(tracking.destination);
-    if (layers.destination) {
-      map.removeLayer(layers.destination);
-      layers.destination = null;
-    }
-    if (destination) {
-      layers.destination = L.marker(destination, {
-        icon: buildPhotoIcon(L, {
+    if (!destination) {
+      layers.destination = removeOverlay(layers.destination);
+    } else {
+      layers.destination = upsertOverlay(maps, map, layers.destination, {
+        position: destination,
+        html: photoPinHtml({
           imageUrl: resolvedCustomerImage,
           fallbackUrl: dummyPersonAvatar(resolvedCustomerGender),
           ring: '#2563EB',
-          size: 42
+          size: 42,
+          label: resolvedCustomerName
         }),
-        zIndexOffset: 250
-      })
-        .addTo(map)
-        .bindTooltip(resolvedCustomerName, tipOptions(-18));
+        anchor: 'center',
+        zIndex: 250,
+        uprightRotation: upright
+      });
       boundsPoints.push(destination);
     }
 
-    const rider = toLatLng(tracking.riderLocation);
-    if (layers.rider) {
-      map.removeLayer(layers.rider);
-      layers.rider = null;
-    }
-    if (rider) {
-      const heading = Number(tracking.riderLocation?.heading);
-      layers.rider = L.marker(rider, {
-        icon: buildBikeIcon(L, {
+    if (!rider) {
+      layers.rider = removeOverlay(layers.rider);
+      setManeuver(null);
+    } else {
+      const heading = resolveHeading(rider);
+      layers.rider = upsertOverlay(maps, map, layers.rider, {
+        position: rider,
+        html: riderPinHtml({
           pulse: tracking.active,
           heading: Number.isFinite(heading) ? heading : null,
           photoUrl: resolvedRiderImage,
-          gender: resolvedRiderGender
+          label: resolvedRiderName,
+          navMode: isRiderView && navRef.current
         }),
-        zIndexOffset: 500
-      })
-        .addTo(map)
-        .bindTooltip(resolvedRiderName, tipOptions(-22));
+        anchor: 'center',
+        zIndex: 500,
+        uprightRotation: upright
+      });
       boundsPoints.push(rider);
 
-      const riderKey = `${rider[0].toFixed(5)},${rider[1].toFixed(5)}`;
+      const riderKey = `${rider.lat.toFixed(5)},${rider.lng.toFixed(5)},${Number(heading || 0).toFixed(0)}`;
       if (followRef.current && riderKey !== lastRiderKeyRef.current) {
         lastRiderKeyRef.current = riderKey;
-        const zoom = Math.max(map.getZoom(), RIDER_FOLLOW_ZOOM);
-        map.setView(rider, zoom, { animate: true });
+        if (isRiderView && navRef.current) {
+          applyNavCamera(rider, heading);
+        } else {
+          withProgrammaticMove(() => {
+            map.setCenter(rider);
+            map.setZoom(Math.max(map.getZoom() || RIDER_FOLLOW_ZOOM, RIDER_FOLLOW_ZOOM));
+          });
+        }
       }
+      prevRiderRef.current = rider;
+      const nextManeuver =
+        maneuverFromSteps(roadRoute.steps, rider) ||
+        maneuverFromPath(routeCoords, rider, destination);
+      setManeuver(nextManeuver);
     }
 
     if (!didInitialFitRef.current && boundsPoints.length) {
       didInitialFitRef.current = true;
       try {
-        if (followRef.current && rider) {
-          map.setView(rider, RIDER_FOLLOW_ZOOM, { animate: false });
-        } else if (boundsPoints.length === 1) {
-          map.setView(boundsPoints[0], 14, { animate: false });
-        } else {
-          map.fitBounds(boundsPoints, { padding: [40, 40], maxZoom: 15 });
-        }
+        withProgrammaticMove(() => {
+          if (followRef.current && rider && !isRiderView) {
+            map.setCenter(rider);
+            map.setZoom(RIDER_FOLLOW_ZOOM);
+          } else if (boundsPoints.length === 1) {
+            map.setCenter(boundsPoints[0]);
+            map.setZoom(14);
+          } else {
+            fitMapToPoints(maps, map, boundsPoints, 40);
+            const zoom = map.getZoom();
+            if (Number.isFinite(zoom) && zoom > 15) map.setZoom(15);
+          }
+        });
       } catch {
         // ignore
       }
@@ -574,13 +1204,19 @@ function DeliveryTrackingMap({
     resolvedBranchImage,
     resolvedRiderImage,
     resolvedCustomerGender,
-    resolvedRiderGender,
-    scheduleInvalidate
+    isRiderView,
+    navHeading,
+    roadRoute,
+    resolveHeading,
+    applyNavCamera,
+    scheduleInvalidate,
+    withProgrammaticMove,
+    mapEpoch
   ]);
 
   const controlBtn = dark
-    ? 'bg-[#191B20]/95 text-white border-[#32363F] hover:bg-[#FF5A1F] hover:border-[#FF5A1F]'
-    : 'bg-white/95 text-[#191919] border-[#E5E7EB] hover:bg-[#FF5A1F] hover:text-white hover:border-[#FF5A1F]';
+    ? 'bg-[#191B20]/95 text-white border-[#32363F] hover:bg-[#1A73E8] hover:border-[#1A73E8]'
+    : 'bg-white/95 text-[#191919] border-[#E5E7EB] hover:bg-[#1A73E8] hover:text-white hover:border-[#1A73E8]';
 
   const shellStyle = isFullscreen
     ? undefined
@@ -597,46 +1233,62 @@ function DeliveryTrackingMap({
       style={shellStyle}
     >
       <div className="absolute inset-x-0 top-0 z-[500] flex items-start justify-between gap-2 p-3 pointer-events-none">
-        <div
-          className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold shadow ${
-            dark ? 'bg-[#191B20]/95 text-white' : 'bg-white/95 text-[#191919]'
-          }`}
-        >
-          {tracking?.active ? (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-              </span>
-              Live · {status || 'tracking'}
-            </span>
-          ) : (
-            <span className="capitalize">{status || 'Map'}</span>
-          )}
-        </div>
-        {etaLabel ? (
+        <div className="flex flex-col items-start gap-2">
           <div
             className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold shadow ${
-              dark ? 'bg-[#FF5A1F]/20 text-[#FFB08A]' : 'bg-[#FFF4E8] text-[#E86A17]'
+              dark ? 'bg-[#191B20]/95 text-white' : 'bg-white/95 text-[#191919]'
             }`}
           >
-            ETA {etaLabel}
+            {tracking?.active ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                </span>
+                Live · {status || 'tracking'}
+              </span>
+            ) : (
+              <span className="capitalize">{status || 'Map'}</span>
+            )}
           </div>
-        ) : null}
+          {etaLabel ? (
+            <div
+              className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold shadow ${
+                dark ? 'bg-[#1A73E8]/20 text-[#93C5FD]' : 'bg-[#E8F1FE] text-[#1A73E8]'
+              }`}
+            >
+              ETA {etaLabel}
+            </div>
+          ) : null}
+          {isRiderView && navActive && maneuver ? (
+            <div
+              className={`max-w-[240px] rounded-2xl px-3 py-2 shadow-lg ${
+                dark ? 'bg-[#0F172A]/95 text-white' : 'bg-[#0F172A]/95 text-white'
+              }`}
+            >
+              <div className="text-[10px] font-bold uppercase tracking-wide text-[#93C5FD]">
+                {formatNavDistance(maneuver.distanceMeters) || 'Next'}
+              </div>
+              <div className="text-[12px] font-extrabold leading-snug">{maneuver.title}</div>
+            </div>
+          ) : null}
+        </div>
       </div>
 
       <div className="absolute right-3 bottom-14 z-[600] flex flex-col gap-2 pointer-events-auto sm:bottom-16">
-        <button
-          type="button"
-          title="Recenter on rider"
-          onClick={recenterOnRider}
-          disabled={!riderLatLng}
-          className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg transition disabled:opacity-40 cursor-pointer ${controlBtn} ${
-            followActive ? 'ring-2 ring-[#FF5A1F]/70' : ''
-          }`}
-        >
-          <LocateFixed className="h-4 w-4" />
-        </button>
+        {isRiderView ? (
+          <button
+            type="button"
+            title="Recenter on rider"
+            onClick={recenterOnRider}
+            disabled={!riderLatLng}
+            className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg transition disabled:opacity-40 cursor-pointer ${controlBtn} ${
+              followActive ? 'ring-2 ring-[#1A73E8]/70' : ''
+            }`}
+          >
+            <LocateFixed className="h-4 w-4" />
+          </button>
+        ) : null}
         <button
           type="button"
           title="Show full route"
@@ -659,12 +1311,25 @@ function DeliveryTrackingMap({
         </button>
       </div>
 
-      {!followActive && riderLatLng ? (
+      {isRiderView && riderLatLng && !navActive ? (
+        <div className="absolute left-1/2 bottom-14 z-[600] -translate-x-1/2 pointer-events-auto sm:bottom-16">
+          <button
+            type="button"
+            onClick={startNavigation}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-4 py-2.5 text-[12px] font-extrabold text-white shadow-lg cursor-pointer"
+          >
+            <Navigation className="h-3.5 w-3.5" />
+            Start
+          </button>
+        </div>
+      ) : null}
+
+      {isRiderView && riderLatLng && navActive && !followActive ? (
         <div className="absolute left-1/2 bottom-14 z-[600] -translate-x-1/2 pointer-events-auto sm:bottom-16">
           <button
             type="button"
             onClick={recenterOnRider}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#FF5A1F] px-3.5 py-2 text-[11px] font-extrabold text-white shadow-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-3.5 py-2 text-[11px] font-extrabold text-white shadow-lg cursor-pointer"
           >
             <LocateFixed className="h-3.5 w-3.5" />
             Recenter on rider
@@ -681,7 +1346,7 @@ function DeliveryTrackingMap({
       >
         {[
           { bg: '#E51B23', text: 'Store' },
-          { bg: '#F47B20', text: 'Rider' },
+          { bg: '#1A73E8', text: 'Rider' },
           { bg: '#2563EB', text: 'Customer' }
         ].map((item) => (
           <span
@@ -714,15 +1379,22 @@ function DeliveryTrackingMap({
           {mapError}
         </div>
       ) : (
-        <div
-          ref={containerRef}
-          className="delivery-map-canvas"
-          style={{
-            display: hasCoords ? 'block' : 'none',
-            height: '100%',
-            width: '100%'
-          }}
-        />
+        <div className="delivery-map-stage" style={{ display: hasCoords ? 'block' : 'none' }}>
+          <div
+            ref={rotatorRef}
+            className="delivery-map-rotator"
+            style={{ transform: navHeading ? `rotate(${-navHeading}deg)` : 'rotate(0deg)' }}
+          >
+            <div
+              ref={containerRef}
+              className="delivery-map-canvas"
+              style={{
+                height: '100%',
+                width: '100%'
+              }}
+            />
+          </div>
+        </div>
       )}
     </div>
   );

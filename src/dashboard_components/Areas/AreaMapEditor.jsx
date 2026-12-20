@@ -10,27 +10,26 @@ import {
   Search,
   Undo2
 } from "lucide-react";
-import { loadLeaflet } from '@/shared/lib/loadLeaflet';
+import { loadGoogleMaps } from '@/shared/lib/loadGoogleMaps';
+import {
+  createHtmlOverlay,
+  createMap,
+  destroyMap,
+  fitMapToPoints,
+  removeOverlay,
+  toLatLngLiteral,
+  toPath,
+  triggerMapResize,
+  upsertLabeledDot
+} from '@/shared/lib/googleMapHelpers';
 
-const DEFAULT_CENTER = [31.47, 74.273];
+const DEFAULT_CENTER = { lat: 31.47, lng: 74.273 };
 const ACCENT = "#FF5A1F";
 
-/** English-leaning street labels (better than default OSM local-script tiles). */
-const ENGLISH_TILE_URL =
-  "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
-const ENGLISH_TILE_ATTR =
-  "Tiles &copy; Esri &mdash; Source: Esri, OpenStreetMap contributors";
-
 function toNum(value, fallback = NaN) {
+  if (value === "" || value === null || value === undefined) return fallback;
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) ? n : fallback;
-}
-
-function addEnglishTiles(L, map) {
-  return L.tileLayer(ENGLISH_TILE_URL, {
-    attribution: ENGLISH_TILE_ATTR,
-    maxZoom: 19
-  }).addTo(map);
 }
 
 async function geocodePlace(query, city) {
@@ -53,6 +52,11 @@ async function geocodePlace(query, city) {
   return { ok: true, result: data.result };
 }
 
+function clearVertexOverlays(list) {
+  (list || []).forEach((overlay) => overlay?.setMap?.(null));
+  return [];
+}
+
 function AreaMapEditor({
   latitude,
   longitude,
@@ -66,18 +70,19 @@ function AreaMapEditor({
 }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
+  const mapsRef = useRef(null);
   const markerRef = useRef(null);
   const polygonRef = useRef(null);
-  const vertexLayerRef = useRef(null);
+  const vertexOverlaysRef = useRef([]);
   const modeRef = useRef(mode);
   const valueRef = useRef({ latitude, longitude, polygon });
   const onChangeRef = useRef(onChange);
   const fittedRef = useRef(false);
   const lastGeocodedNameRef = useRef("");
-  const leafletRef = useRef(null);
   const [locating, setLocating] = useState(false);
   const [locateNote, setLocateNote] = useState("");
-  const [leafletReady, setLeafletReady] = useState(false);
+  const [mapsReady, setMapsReady] = useState(false);
+  const [mapError, setMapError] = useState("");
 
   useEffect(() => {
     modeRef.current = mode;
@@ -93,32 +98,35 @@ function AreaMapEditor({
 
   useEffect(() => {
     let cancelled = false;
-    void loadLeaflet().then((L) => {
-      if (cancelled) return;
-      leafletRef.current = L;
-      setLeafletReady(true);
-    });
+    void loadGoogleMaps()
+      .then((maps) => {
+        if (cancelled) return;
+        mapsRef.current = maps;
+        setMapsReady(true);
+      })
+      .catch((error) => {
+        if (!cancelled) setMapError(error?.message || "Could not load Google Maps.");
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
   useEffect(() => {
-    if (!leafletReady || !leafletRef.current) return;
+    if (!mapsReady || !mapsRef.current) return;
     if (!containerRef.current || mapRef.current) return;
 
-    const L = leafletRef.current;
-    const map = L.map(containerRef.current, {
+    const maps = mapsRef.current;
+    const container = containerRef.current;
+    const map = createMap(maps, container, {
       center: DEFAULT_CENTER,
-      zoom: 13,
-      zoomControl: true
+      zoom: 13
     });
 
-    addEnglishTiles(L, map);
-    vertexLayerRef.current = L.layerGroup().addTo(map);
-
-    map.on("click", (event) => {
-      const { lat, lng } = event.latlng;
+    map.addListener("click", (event) => {
+      const lat = event?.latLng?.lat?.();
+      const lng = event?.latLng?.lng?.();
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
       const latStr = lat.toFixed(4);
       const lngStr = lng.toFixed(4);
       const current = valueRef.current;
@@ -145,119 +153,106 @@ function AreaMapEditor({
     mapRef.current = map;
     fittedRef.current = false;
 
-    const invalidate = () => {
-      try {
-        map.invalidateSize();
-      } catch {
-        /* ignore */
-      }
-    };
+    const invalidate = () => triggerMapResize(maps, map);
     const t1 = window.setTimeout(invalidate, 50);
     const t2 = window.setTimeout(invalidate, 250);
 
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
-      map.remove();
+      markerRef.current = removeOverlay(markerRef.current);
+      vertexOverlaysRef.current = clearVertexOverlays(vertexOverlaysRef.current);
+      if (polygonRef.current) {
+        polygonRef.current.setMap(null);
+        polygonRef.current = null;
+      }
+      destroyMap(maps, map, container);
       mapRef.current = null;
-      markerRef.current = null;
-      polygonRef.current = null;
-      vertexLayerRef.current = null;
     };
-  }, [leafletReady]);
+  }, [mapsReady]);
 
   useEffect(() => {
     const map = mapRef.current;
-    const L = leafletRef.current;
-    if (!map || !L) return;
+    const maps = mapsRef.current;
+    if (!map || !maps) return;
 
     const lat = toNum(latitude);
     const lng = toNum(longitude);
     const hasCenter = Number.isFinite(lat) && Number.isFinite(lng);
     const pinLabel = areaName.trim() || "Center pin";
+    const centerPos = toLatLngLiteral(lat, lng);
 
-    if (hasCenter) {
-      if (!markerRef.current) {
-        markerRef.current = L.circleMarker([lat, lng], {
-          radius: 9,
-          color: "#fff",
-          weight: 2,
-          fillColor: ACCENT,
-          fillOpacity: 1
-        }).addTo(map);
-      } else {
-        markerRef.current.setLatLng([lat, lng]);
-      }
-      markerRef.current.unbindTooltip();
-      markerRef.current.bindTooltip(pinLabel, {
-        permanent: true,
-        direction: "top",
-        offset: [0, -10],
-        className: "area-pin-tooltip"
+    if (hasCenter && centerPos) {
+      markerRef.current = upsertLabeledDot(maps, map, markerRef.current, {
+        position: centerPos,
+        fillColor: ACCENT,
+        size: 18,
+        strokeWeight: 2,
+        label: pinLabel,
+        zIndex: 40
       });
-    } else if (markerRef.current) {
-      map.removeLayer(markerRef.current);
-      markerRef.current = null;
+    } else {
+      markerRef.current = removeOverlay(markerRef.current);
     }
 
-    const points = (Array.isArray(polygon) ? polygon : [])
-      .map((p) => [toNum(p.latitude), toNum(p.longitude)])
-      .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
+    const points = toPath(polygon);
 
-    if (vertexLayerRef.current) {
-      vertexLayerRef.current.clearLayers();
-      points.forEach((pt, index) => {
-        L.circleMarker(pt, {
-          radius: 5,
-          color: "#fff",
-          weight: 2,
-          fillColor: "#38bdf8",
-          fillOpacity: 1
+    vertexOverlaysRef.current = clearVertexOverlays(vertexOverlaysRef.current);
+    points.forEach((pt, index) => {
+      vertexOverlaysRef.current.push(
+        createHtmlOverlay(maps, map, {
+          position: pt,
+          html: `<div class="gmap-labeled-dot" title="Point ${index + 1}" style="position:relative;width:10px;height:10px;">
+            <div class="gmap-dot" style="width:10px;height:10px;border:2px solid #fff;background:#38bdf8;"></div>
+          </div>`,
+          zIndex: 30
         })
-          .bindTooltip(`Point ${index + 1}`, { direction: "top", offset: [0, -6] })
-          .addTo(vertexLayerRef.current);
-      });
-    }
+      );
+    });
 
     if (points.length >= 3) {
       if (!polygonRef.current) {
-        polygonRef.current = L.polygon(points, {
-          color: ACCENT,
-          weight: 2,
+        polygonRef.current = new maps.Polygon({
+          map,
+          paths: points,
+          strokeColor: ACCENT,
+          strokeWeight: 2,
           fillColor: ACCENT,
-          fillOpacity: 0.22
-        }).addTo(map);
+          fillOpacity: 0.22,
+          clickable: false
+        });
       } else {
-        polygonRef.current.setLatLngs(points);
+        polygonRef.current.setPaths(points);
       }
     } else if (polygonRef.current) {
-      map.removeLayer(polygonRef.current);
+      polygonRef.current.setMap(null);
       polygonRef.current = null;
     }
 
     if (!fittedRef.current) {
       if (points.length >= 2) {
         try {
-          const bounds = L.latLngBounds(points);
-          if (hasCenter) bounds.extend([lat, lng]);
-          map.fitBounds(bounds.pad(0.25));
+          const fitPoints = hasCenter && centerPos ? [...points, centerPos] : points;
+          fitMapToPoints(maps, map, fitPoints, 48);
           fittedRef.current = true;
         } catch {
           /* ignore */
         }
-      } else if (hasCenter) {
-        map.setView([lat, lng], 14);
+      } else if (hasCenter && centerPos) {
+        map.setCenter(centerPos);
+        map.setZoom(14);
         fittedRef.current = true;
       }
     }
-  }, [leafletReady, latitude, longitude, polygon, areaName]);
+    triggerMapResize(maps, map);
+  }, [mapsReady, latitude, longitude, polygon, areaName]);
 
   const flyToPin = (latStr, lngStr, zoom = 15) => {
     const map = mapRef.current;
-    const lat = toNum(latStr);
-    const lng = toNum(lngStr);
-    if (!map || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
-    map.flyTo([lat, lng], zoom, { duration: 0.85 });
+    const pos = toLatLngLiteral(latStr, lngStr);
+    if (!map || !pos) return;
+    map.panTo(pos);
+    map.setZoom(zoom);
     fittedRef.current = true;
   };
 
@@ -286,7 +281,6 @@ function AreaMapEditor({
       return false;
     }
     lastGeocodedNameRef.current = query.toLowerCase();
-    // New place name → move pin there and clear old polygon so service zone can be redrawn.
     applyGeocodeResult(result.result, { keepPolygon: false });
     onModeChange?.("polygon");
     setLocateNote(
@@ -295,7 +289,6 @@ function AreaMapEditor({
     return true;
   };
 
-  // When area name changes, auto-point the center pin to that place.
   useEffect(() => {
     const name = String(areaName || "").trim();
     if (name.length < 3) return;
@@ -320,7 +313,6 @@ function AreaMapEditor({
     }, 700);
 
     return () => window.clearTimeout(timer);
-    // intentionally not depending on locate helpers
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [areaName, cityHint]);
 
@@ -346,31 +338,16 @@ function AreaMapEditor({
     const map = mapRef.current;
     if (!map) return;
     const center = map.getCenter();
+    if (!center) return;
     onChange?.({
-      latitude: center.lat.toFixed(4),
-      longitude: center.lng.toFixed(4),
+      latitude: center.lat().toFixed(4),
+      longitude: center.lng().toFixed(4),
       polygon: valueRef.current.polygon || []
     });
   };
 
   return (
     <div className={`space-y-3 ${className}`}>
-      <style>{`
-        .leaflet-tooltip.area-pin-tooltip {
-          background: #14161b !important;
-          border: 1px solid #292d35 !important;
-          color: #fff !important;
-          font-weight: 700 !important;
-          font-size: 11px !important;
-          border-radius: 8px !important;
-          box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35) !important;
-          padding: 4px 8px !important;
-        }
-        .leaflet-tooltip.area-pin-tooltip::before {
-          border-top-color: #292d35 !important;
-        }
-      `}</style>
-
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -437,7 +414,7 @@ function AreaMapEditor({
 
       <p className="text-[11px] text-[var(--admin-faint,#737373)]">
         Type an area name (e.g. Johar Town) — the orange pin jumps there so you can draw
-        which streets get delivery. Map labels are English.
+        which streets get delivery.
         {mode === "pin"
           ? " Pin mode: click map to fine-tune the center."
           : " Polygon mode: click corners around the service zone."}
@@ -448,10 +425,15 @@ function AreaMapEditor({
         </p>
       ) : null}
 
-      <div
-        ref={containerRef}
-        className="z-0 h-72 w-full overflow-hidden rounded-xl border border-[var(--admin-border,#292D35)] sm:h-80"
-      />
+      <div className="relative z-0 h-72 w-full overflow-hidden rounded-xl border border-[var(--admin-border,#292D35)] sm:h-80">
+        {mapError ? (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs font-semibold text-red-400">
+            {mapError}
+          </div>
+        ) : (
+          <div ref={containerRef} className="h-full w-full" />
+        )}
+      </div>
     </div>
   );
 }
@@ -459,89 +441,92 @@ function AreaMapEditor({
 function AreaMiniMap({ latitude, longitude, polygon = [], areaName = "", className = "" }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
+  const mapsRef = useRef(null);
+  const [mapError, setMapError] = useState("");
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
     let cancelled = false;
     let map = null;
+    let overlays = [];
 
-    void loadLeaflet().then((L) => {
-      if (cancelled || !containerRef.current) return;
+    void loadGoogleMaps()
+      .then((maps) => {
+        if (cancelled || !container) return;
+        mapsRef.current = maps;
 
-      const lat = toNum(latitude, DEFAULT_CENTER[0]);
-      const lng = toNum(longitude, DEFAULT_CENTER[1]);
-      const points = (Array.isArray(polygon) ? polygon : [])
-        .map((p) => [toNum(p.latitude), toNum(p.longitude)])
-        .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
+        const lat = toNum(latitude, DEFAULT_CENTER.lat);
+        const lng = toNum(longitude, DEFAULT_CENTER.lng);
+        const points = toPath(polygon);
 
-      if (mapRef.current) {
-        mapRef.current.remove();
-        mapRef.current = null;
-      }
+        map = createMap(maps, container, {
+          center: { lat, lng },
+          zoom: 13,
+          interactive: false
+        });
 
-      map = L.map(containerRef.current, {
-        center: [lat, lng],
-        zoom: 13,
-        zoomControl: false,
-        attributionControl: false,
-        dragging: false,
-        scrollWheelZoom: false,
-        doubleClickZoom: false,
-        boxZoom: false,
-        keyboard: false
-      });
-
-      addEnglishTiles(L, map);
-
-      if (Number.isFinite(toNum(latitude)) && Number.isFinite(toNum(longitude))) {
-        const marker = L.circleMarker([lat, lng], {
-          radius: 5,
-          color: "#fff",
-          weight: 1.5,
-          fillColor: ACCENT,
-          fillOpacity: 1
-        }).addTo(map);
-        if (areaName) {
-          marker.bindTooltip(areaName, {
-            permanent: true,
-            direction: "top",
-            offset: [0, -8],
-            className: "area-pin-tooltip"
-          });
+        if (Number.isFinite(toNum(latitude)) && Number.isFinite(toNum(longitude))) {
+          overlays.push(
+            upsertLabeledDot(maps, map, null, {
+              position: { lat, lng },
+              fillColor: ACCENT,
+              size: 10,
+              strokeWeight: 1.5,
+              label: areaName || "",
+              zIndex: 20
+            })
+          );
         }
-      }
 
-      if (points.length >= 3) {
-        const poly = L.polygon(points, {
-          color: ACCENT,
-          weight: 2,
-          fillColor: ACCENT,
-          fillOpacity: 0.25
-        }).addTo(map);
-        map.fitBounds(poly.getBounds().pad(0.2));
-      } else if (points.length > 0) {
-        map.fitBounds(L.latLngBounds(points).pad(0.3));
-      }
+        if (points.length >= 3) {
+          const poly = new maps.Polygon({
+            map,
+            paths: points,
+            strokeColor: ACCENT,
+            strokeWeight: 2,
+            fillColor: ACCENT,
+            fillOpacity: 0.25,
+            clickable: false
+          });
+          overlays.push(poly);
+          fitMapToPoints(maps, map, points, 24);
+        } else if (points.length > 0) {
+          fitMapToPoints(maps, map, points, 28);
+        }
 
-      mapRef.current = map;
-    });
+        mapRef.current = map;
+        window.setTimeout(() => triggerMapResize(maps, map), 80);
+      })
+      .catch((error) => {
+        if (!cancelled) setMapError(error?.message || "Could not load Google Maps.");
+      });
 
     return () => {
       cancelled = true;
+      overlays.forEach((item) => item?.setMap?.(null));
+      overlays = [];
       if (mapRef.current) {
-        mapRef.current.remove();
+        destroyMap(mapsRef.current, mapRef.current, container);
         mapRef.current = null;
       } else if (map) {
-        map.remove();
+        destroyMap(mapsRef.current, map, container);
       }
     };
   }, [latitude, longitude, polygon, areaName]);
 
   return (
     <div
-      ref={containerRef}
-      className={`h-28 w-full overflow-hidden rounded-xl border border-[var(--admin-border,#292D35)] ${className}`}
-    />
+      className={`relative h-28 w-full overflow-hidden rounded-xl border border-[var(--admin-border,#292D35)] ${className}`}
+    >
+      {mapError ? (
+        <div className="flex h-full items-center justify-center px-2 text-center text-[10px] font-semibold text-red-400">
+          {mapError}
+        </div>
+      ) : (
+        <div ref={containerRef} className="h-full w-full" />
+      )}
+    </div>
   );
 }
 

@@ -335,6 +335,26 @@ function mapOwnerOrder(row, index = 0) {
       textValue(item, ["assignedRiderPhone", "riderPhone"]) ||
       textValue(asRecord(item.rider), ["phone", "contactNumber"]) ||
       "",
+    assignedRiderImage:
+      textValue(item, [
+        "assignedRiderImage",
+        "riderImage",
+        "riderPhoto",
+        "riderProfilePitcher",
+        "riderProfilePicture"
+      ]) ||
+      textValue(asRecord(item.rider), [
+        "profilePitcher",
+        "profilePicture",
+        "avatar",
+        "image",
+        "photo"
+      ]) ||
+      "",
+    assignedRiderGender:
+      textValue(item, ["assignedRiderGender", "riderGender"]) ||
+      textValue(asRecord(item.rider), ["gender", "sex"]) ||
+      "",
     riderAssignedAt:
       textValue(item, ["riderAssignedAt", "deliveryAssignedAt"]) || null,
     deliveryAssignedAt: textValue(item, ["deliveryAssignedAt"]) || null,

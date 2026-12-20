@@ -1,7 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { loadLeaflet } from '@/shared/lib/loadLeaflet';
+import { loadGoogleMaps } from '@/shared/lib/loadGoogleMaps';
+import {
+  createMap,
+  destroyMap,
+  fitMapToPoints,
+  removeOverlay,
+  toLatLngLiteral,
+  triggerMapResize,
+  upsertLabeledDot
+} from '@/shared/lib/googleMapHelpers';
 import {
   AlertCircle,
   Bike,
@@ -35,12 +44,11 @@ import {
   saveUserAddress
 } from '@/shared/lib/userAddressesApi';
 
-const ENGLISH_TILE_URL =
-  "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
 const ACCENT = "#E51B23";
 const ADDRESS_LABELS = ["Home", "Office", "Other"];
 
 function toNum(value, fallback = NaN) {
+  if (value === "" || value === null || value === undefined) return fallback;
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -54,12 +62,13 @@ function LocationPickerMap({
 }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
+  const mapsRef = useRef(null);
   const userMarkerRef = useRef(null);
   const branchMarkerRef = useRef(null);
   const polygonRef = useRef(null);
   const onPickRef = useRef(onPick);
-  const leafletRef = useRef(null);
-  const [leafletReady, setLeafletReady] = useState(false);
+  const [mapsReady, setMapsReady] = useState(false);
+  const [mapError, setMapError] = useState("");
 
   useEffect(() => {
     onPickRef.current = onPick;
@@ -67,143 +76,151 @@ function LocationPickerMap({
 
   useEffect(() => {
     let cancelled = false;
-    void loadLeaflet().then((L) => {
-      if (cancelled) return;
-      leafletRef.current = L;
-      setLeafletReady(true);
-    });
+    void loadGoogleMaps()
+      .then((maps) => {
+        if (cancelled) return;
+        mapsRef.current = maps;
+        setMapsReady(true);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setMapError(error?.message || "Could not load Google Maps.");
+        }
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
   useEffect(() => {
-    if (!leafletReady || !leafletRef.current) return;
+    if (!mapsReady || !mapsRef.current) return;
     if (!containerRef.current || mapRef.current) return;
 
-    const L = leafletRef.current;
+    const maps = mapsRef.current;
+    const container = containerRef.current;
     const branchLat = toNum(branch?.latitude, 31.52);
     const branchLng = toNum(branch?.longitude, 74.35);
-    const map = L.map(containerRef.current, {
-      center: [branchLat, branchLng],
-      zoom: 12,
-      zoomControl: true
+    const map = createMap(maps, container, {
+      center: { lat: branchLat, lng: branchLng },
+      zoom: 12
     });
 
-    L.tileLayer(ENGLISH_TILE_URL, {
-      attribution: "Tiles &copy; Esri",
-      maxZoom: 19
-    }).addTo(map);
-
-    map.on("click", (event) => {
+    map.addListener("click", (event) => {
+      const lat = event?.latLng?.lat?.();
+      const lng = event?.latLng?.lng?.();
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
       onPickRef.current?.({
-        latitude: event.latlng.lat.toFixed(5),
-        longitude: event.latlng.lng.toFixed(5)
+        latitude: lat.toFixed(5),
+        longitude: lng.toFixed(5)
       });
     });
 
     mapRef.current = map;
-    const t1 = window.setTimeout(() => map.invalidateSize(), 80);
-    const t2 = window.setTimeout(() => map.invalidateSize(), 280);
+    const t1 = window.setTimeout(() => triggerMapResize(maps, map), 80);
+    const t2 = window.setTimeout(() => triggerMapResize(maps, map), 280);
 
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
-      map.remove();
+      userMarkerRef.current = removeOverlay(userMarkerRef.current);
+      branchMarkerRef.current = removeOverlay(branchMarkerRef.current);
+      if (polygonRef.current) {
+        polygonRef.current.setMap(null);
+        polygonRef.current = null;
+      }
+      destroyMap(maps, map, container);
       mapRef.current = null;
-      userMarkerRef.current = null;
-      branchMarkerRef.current = null;
-      polygonRef.current = null;
     };
-  }, [leafletReady, branch?.id]);
+  }, [mapsReady, branch?.id]);
 
   useEffect(() => {
     const map = mapRef.current;
-    const L = leafletRef.current;
-    if (!map || !L || !branch) return;
+    const maps = mapsRef.current;
+    if (!map || !maps || !branch) return;
 
     const branchLat = toNum(branch.latitude);
     const branchLng = toNum(branch.longitude);
+    const branchPos = toLatLngLiteral(branchLat, branchLng);
 
-    if (Number.isFinite(branchLat) && Number.isFinite(branchLng)) {
-      if (!branchMarkerRef.current) {
-        branchMarkerRef.current = L.circleMarker([branchLat, branchLng], {
-          radius: 8,
-          color: "#fff",
-          weight: 2,
-          fillColor: "#191919",
-          fillOpacity: 1
-        }).addTo(map);
-        branchMarkerRef.current.bindTooltip(branch.name || "Restaurant", {
-          permanent: true,
-          direction: "top",
-          offset: [0, -10],
-          className: "loc-pin-tooltip"
-        });
-      } else {
-        branchMarkerRef.current.setLatLng([branchLat, branchLng]);
-      }
+    if (branchPos) {
+      branchMarkerRef.current = upsertLabeledDot(maps, map, branchMarkerRef.current, {
+        position: branchPos,
+        fillColor: "#191919",
+        size: 16,
+        strokeWeight: 2,
+        label: branch.name || "Restaurant",
+        tooltipClass: "gmap-tip-light",
+        zIndex: 20
+      });
     }
 
     const polyPoints = (branch.servicePolygon || [])
-      .map((p) => [toNum(p.latitude), toNum(p.longitude)])
-      .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
+      .map((p) => toLatLngLiteral(p.latitude, p.longitude))
+      .filter(Boolean);
 
     if (polyPoints.length >= 3) {
       if (!polygonRef.current) {
-        polygonRef.current = L.polygon(polyPoints, {
-          color: ACCENT,
-          weight: 2,
+        polygonRef.current = new maps.Polygon({
+          map,
+          paths: polyPoints,
+          strokeColor: ACCENT,
+          strokeWeight: 2,
           fillColor: ACCENT,
-          fillOpacity: 0.12
-        }).addTo(map);
+          fillOpacity: 0.12,
+          clickable: false
+        });
       } else {
-        polygonRef.current.setLatLngs(polyPoints);
+        polygonRef.current.setPaths(polyPoints);
       }
     } else if (polygonRef.current) {
-      map.removeLayer(polygonRef.current);
+      polygonRef.current.setMap(null);
       polygonRef.current = null;
     }
 
-    const userLat = toNum(latitude);
-    const userLng = toNum(longitude);
-    if (Number.isFinite(userLat) && Number.isFinite(userLng)) {
-      if (!userMarkerRef.current) {
-        userMarkerRef.current = L.circleMarker([userLat, userLng], {
-          radius: 9,
-          color: "#fff",
-          weight: 3,
-          fillColor: ACCENT,
-          fillOpacity: 1
-        }).addTo(map);
-        userMarkerRef.current.bindTooltip("Your location", {
-          permanent: true,
-          direction: "top",
-          offset: [0, -10],
-          className: "loc-pin-tooltip"
-        });
-      } else {
-        userMarkerRef.current.setLatLng([userLat, userLng]);
-      }
-      map.setView([userLat, userLng], Math.max(map.getZoom(), 13));
-    } else if (Number.isFinite(branchLat) && Number.isFinite(branchLng)) {
+    const userPos = toLatLngLiteral(latitude, longitude);
+    if (userPos) {
+      userMarkerRef.current = upsertLabeledDot(maps, map, userMarkerRef.current, {
+        position: userPos,
+        fillColor: ACCENT,
+        size: 18,
+        strokeWeight: 3,
+        label: "Your location",
+        tooltipClass: "gmap-tip-light",
+        zIndex: 30
+      });
+      map.setCenter(userPos);
+      map.setZoom(Math.max(map.getZoom() || 12, 13));
+    } else {
+      userMarkerRef.current = removeOverlay(userMarkerRef.current);
+    }
+    if (!userPos && branchPos) {
       if (polygonRef.current) {
         try {
-          map.fitBounds(polygonRef.current.getBounds().pad(0.15));
+          fitMapToPoints(maps, map, polyPoints, 36);
         } catch {
-          map.setView([branchLat, branchLng], 12);
+          map.setCenter(branchPos);
+          map.setZoom(12);
         }
       } else {
-        map.setView([branchLat, branchLng], 12);
+        map.setCenter(branchPos);
+        map.setZoom(12);
       }
     }
-  }, [leafletReady, branch, latitude, longitude]);
+    triggerMapResize(maps, map);
+  }, [mapsReady, branch, latitude, longitude]);
 
   return (
     <div
-      ref={containerRef}
-      className={`z-0 h-56 w-full overflow-hidden rounded-2xl border border-[#E9E2D8] sm:h-64 ${className}`}
-    />
+      className={`relative z-0 h-56 w-full overflow-hidden rounded-2xl border border-[#E9E2D8] sm:h-64 ${className}`}
+    >
+      {mapError ? (
+        <div className="flex h-full items-center justify-center px-4 text-center text-xs font-semibold text-red-600">
+          {mapError}
+        </div>
+      ) : (
+        <div ref={containerRef} className="h-full w-full" />
+      )}
+    </div>
   );
 }
 
@@ -303,7 +320,6 @@ const LocationModal = ({
     setOrderMode(currentSelection?.orderMode || "delivery");
     setUserLat(currentSelection?.latitude || "");
     setUserLng(currentSelection?.longitude || "");
-    setCoverage(null);
     setAddressQuery("");
     setAddressSuggestions([]);
     setShowAddressSuggestions(false);
@@ -398,8 +414,39 @@ const LocationModal = ({
     []
   );
 
+  // Restored / already-selected pins must re-check coverage, otherwise
+  // Confirm stays disabled and the modal cannot be closed on first visit.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!selectedBranchId || !userLat || !userLng) {
+      setCoverage(null);
+      return;
+    }
+    if (orderMode === "pickup") {
+      setCoverage({
+        allowed: true,
+        message: "Location set for pick-up.",
+        ok: true
+      });
+      return;
+    }
+    void runCoverageCheck(selectedBranchId, userLat, userLng);
+  }, [
+    isOpen,
+    selectedBranchId,
+    userLat,
+    userLng,
+    orderMode,
+    runCoverageCheck
+  ]);
+
   const applyUserLocation = useCallback(
-    async (lat, lng, placeLabel = "", { clearSavedSelection = true } = {}) => {
+    async (
+      lat,
+      lng,
+      placeLabel = "",
+      { clearSavedSelection = true, branchId = "" } = {}
+    ) => {
       const latStr = String(lat);
       const lngStr = String(lng);
       setUserLat(latStr);
@@ -416,18 +463,20 @@ const LocationModal = ({
       setResolvedPlaceName(label);
 
       // Coverage check is for delivery only; pick-up just needs the pin.
-      if (orderMode === "delivery" && selectedBranchId) {
-        await runCoverageCheck(selectedBranchId, latStr, lngStr);
-      } else {
-        setCoverage(
-          orderMode === "pickup"
-            ? { allowed: true, message: "Location set for pick-up.", ok: true }
-            : null
-        );
+      const branchIdForCoverage =
+        branchId || selectedBranchId || activeBranch?.id || "";
+      if (orderMode === "delivery" && branchIdForCoverage) {
+        const next = await runCoverageCheck(branchIdForCoverage, latStr, lngStr);
+        return { label, coverage: next };
       }
-      return label;
+      const pickupCoverage =
+        orderMode === "pickup"
+          ? { allowed: true, message: "Location set for pick-up.", ok: true }
+          : null;
+      setCoverage(pickupCoverage);
+      return { label, coverage: pickupCoverage };
     },
-    [selectedBranchId, runCoverageCheck, orderMode]
+    [selectedBranchId, activeBranch?.id, runCoverageCheck, orderMode]
   );
 
   const applyBranchChange = (branchId) => {
@@ -630,9 +679,25 @@ const LocationModal = ({
     setShowAddressSuggestions(false);
 
     if (address.latitude && address.longitude) {
-      await applyUserLocation(address.latitude, address.longitude, place, {
-        clearSavedSelection: false
-      });
+      const applied = await applyUserLocation(
+        address.latitude,
+        address.longitude,
+        place,
+        { clearSavedSelection: false, branchId }
+      );
+      const allowed =
+        orderMode === "pickup" || applied?.coverage?.allowed === true;
+      if (allowed) {
+        await commitConfirmedLocation({
+          branchId,
+          latitude: String(address.latitude),
+          longitude: String(address.longitude),
+          placeName: place,
+          savedAddressId: address.id,
+          coverageAllowed: true,
+          skipSave: true
+        });
+      }
     }
   };
 
@@ -644,65 +709,77 @@ const LocationModal = ({
     hasCustomerLocation &&
     (orderMode === "pickup" || coverage?.allowed === true);
 
-  const handleConfirm = async () => {
-    if (!canConfirm || !activeBranch || isConfirming) return;
-    if (cartCount > 0 && selectedBranchId !== currentSelection?.branchId) {
-      setPendingBranchId(selectedBranchId);
+  const commitConfirmedLocation = async ({
+    branchId = selectedBranchId,
+    latitude = userLat,
+    longitude = userLng,
+    placeName = resolvedPlaceName,
+    savedAddressId = selectedSavedAddressId,
+    coverageAllowed = coverage?.allowed === true,
+    skipSave = false
+  } = {}) => {
+    const branch =
+      branches.find((b) => b.id === branchId) || activeBranch || null;
+    if (!branch || !branchId || !latitude || !longitude || isConfirming) return;
+    if (orderMode !== "pickup" && coverageAllowed !== true) return;
+    if (cartCount > 0 && branchId !== currentSelection?.branchId) {
+      setPendingBranchId(branchId);
       setShowCartWarning(true);
       return;
     }
 
     setIsConfirming(true);
     try {
-      let placeName = resolvedPlaceName;
-      if ((!placeName || placeName === activeBranch.city) && userLat && userLng) {
-        const geo = await reverseGeocodeLatLng(userLat, userLng);
+      let resolvedName = placeName;
+      if ((!resolvedName || resolvedName === branch.city) && latitude && longitude) {
+        const geo = await reverseGeocodeLatLng(latitude, longitude);
         if (geo.ok && geo.result) {
-          placeName = geo.result.shortName || geo.result.name || placeName;
-          setResolvedPlaceName(placeName);
+          resolvedName = geo.result.shortName || geo.result.name || resolvedName;
+          setResolvedPlaceName(resolvedName);
         }
       }
 
       const selectedArea =
-        placeName ||
+        resolvedName ||
         addressQuery.trim() ||
-        activeBranch.city ||
-        activeBranch.area ||
-        activeBranch.name;
-      const locationLabel = placeName || addressQuery.trim() || "";
+        branch.city ||
+        branch.area ||
+        branch.name;
+      const locationLabel = resolvedName || addressQuery.trim() || "";
 
       const selection = {
-        branchId: selectedBranchId,
-        branchName: activeBranch.name,
+        branchId,
+        branchName: branch.name,
         selectedArea,
         locationLabel,
         orderMode,
-        latitude: userLat || "",
-        longitude: userLng || "",
-        allowed: orderMode === "pickup" ? true : coverage?.allowed === true,
-        savedAddressId: selectedSavedAddressId || ""
+        latitude: latitude || "",
+        longitude: longitude || "",
+        allowed: orderMode === "pickup" ? true : coverageAllowed === true,
+        savedAddressId: savedAddressId || ""
       };
 
       if (
         isLoggedIn &&
         saveAddressOnConfirm &&
-        !selectedSavedAddressId &&
-        userLat &&
-        userLng
+        !skipSave &&
+        !savedAddressId &&
+        latitude &&
+        longitude
       ) {
         const saveResult = await saveUserAddress({
           frontendDomainUrl: getPublicFrontendDomainUrl(),
-          branchId: selectedBranchId,
-          branchName: activeBranch.name,
-          latitude: userLat,
-          longitude: userLng,
+          branchId,
+          branchName: branch.name,
+          latitude,
+          longitude,
           selectedArea,
           locationLabel,
           label: saveAddressLabel || "Home",
           isDefault: savedAddresses.length === 0,
           notes: saveAddressNotes.trim()
         });
-          if (saveResult.ok) {
+        if (saveResult.ok) {
           selection.savedAddressId = saveResult.address?.id || "";
           setSavedAddresses(saveResult.addresses || []);
           addToast?.(
@@ -720,11 +797,16 @@ const LocationModal = ({
       }
 
       writeLocationSession(selection);
-      onSelectBranch(selection);
-      onClose();
+      onSelectBranch?.(selection);
+      onClose?.();
     } finally {
       setIsConfirming(false);
     }
+  };
+
+  const handleConfirm = async () => {
+    if (!canConfirm || !activeBranch || isConfirming) return;
+    await commitConfirmedLocation();
   };
 
   if (!isOpen) return null;
@@ -732,7 +814,7 @@ const LocationModal = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-3 sm:p-4">
       <style>{`
-        .leaflet-tooltip.loc-pin-tooltip {
+        .gmap-pin-tooltip.gmap-tip-light {
           background: #191919 !important;
           border: none !important;
           color: #fff !important;
@@ -740,9 +822,6 @@ const LocationModal = ({
           font-size: 11px !important;
           border-radius: 8px !important;
           padding: 4px 8px !important;
-        }
-        .leaflet-tooltip.loc-pin-tooltip::before {
-          border-top-color: #191919 !important;
         }
       `}</style>
 

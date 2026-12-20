@@ -390,7 +390,14 @@ function CustomerOrderTrackView({
     rider?.name ||
     'Rider will be assigned soon';
   const riderPhone = order.assignedRiderPhone || rider?.phone || '';
-  const riderImage = order.assignedRiderImage || rider?.image || rider?.photo || '';
+  const riderImage =
+    tracking?.assignedRiderImage ||
+    order.assignedRiderImage ||
+    rider?.profilePitcher ||
+    rider?.profilePicture ||
+    rider?.image ||
+    rider?.photo ||
+    '';
   const isLive = !['delivered', 'completed', 'cancelled'].includes(
     String(order.status || '').toLowerCase()
   );
@@ -524,13 +531,9 @@ function CustomerOrderTrackView({
                   tracking={tracking}
                   height={280}
                   followRider
+                  viewer="customer"
                   className="shadow-sm"
-                  riderImage={
-                    riderImage ||
-                    rider?.profilePitcher ||
-                    rider?.profilePicture ||
-                    ''
-                  }
+                  riderImage={riderImage}
                   riderGender={rider?.gender || order?.assignedRiderGender || ''}
                   customerName={
                     order?.customerName ||

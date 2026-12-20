@@ -206,7 +206,8 @@ const COLUMN_META = {
 };
 
 const DeliveryOpsPage = () => {
-  const { addToast, formatPrice } = useRestaurant();
+  const { addToast, formatPrice, adminTheme } = useRestaurant();
+  const isLight = adminTheme === 'light';
   const { liveBranches, activeBranchFilter, isAllBranches } = useBranchScope();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -428,7 +429,12 @@ const DeliveryOpsPage = () => {
           orderNumber: order.orderNumber,
           assignedRiderId: order.assignedRiderId,
           assignedRiderName: order.assignedRiderName,
-          assignedRiderImage: order.assignedRiderImage,
+          assignedRiderImage:
+            order.assignedRiderImage ||
+            order.rider?.profilePitcher ||
+            order.rider?.profilePicture ||
+            order.rider?.image ||
+            '',
           customerName: order.customerName || '',
           customerGender: order.customerGender || order.customer?.gender || '',
           customerImage:
@@ -970,12 +976,15 @@ const DeliveryOpsPage = () => {
             ) : (
               <DeliveryTrackingMap
                 tracking={trackSnapshot}
-                height={320}
-                dark
+                height={440}
+                dark={!isLight}
                 followRider
+                viewer="rider"
                 riderImage={
                   trackSnapshot?.assignedRiderImage ||
                   visibleOrders.find((o) => o.orderId === trackOrderId)?.assignedRiderImage ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.rider?.profilePitcher ||
+                  visibleOrders.find((o) => o.orderId === trackOrderId)?.rider?.profilePicture ||
                   ''
                 }
                 riderGender={

@@ -1316,8 +1316,8 @@ const CustomerSite = ({ onOpenAdmin }) => {
       <LocationModal
         isOpen={isLocationModalOpen}
         onClose={() => {
-          // After first confirm in this session, allow dismiss; otherwise keep required.
-          if (!isFirstVisit) setIsLocationModalOpen(false);
+          setIsLocationModalOpen(false);
+          setIsFirstVisit(false);
         }}
         branches={branches}
         currentSelection={branchSelection}
